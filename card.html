@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lyre</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      media="print"
+      onload="this.media='all'"
+    />
+    <link rel="stylesheet" href="/src/card/style.css" />
+  </head>
+  <body>
+    <div class="card-shell">
+      <header class="card-topbar" data-tauri-drag-region>
+        <div class="brand-group" data-tauri-drag-region>
+          <span class="brand-name" data-tauri-drag-region>Lyre</span>
+          <span class="status-badge" id="status-badge">
+            <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+            <span id="status-text">Idle</span>
+          </span>
+          <span class="source-label" id="source-label" hidden></span>
+        </div>
+        <button
+          type="button"
+          id="btn-hide"
+          class="icon-btn"
+          aria-label="Hide to tray"
+          title="Hide to tray"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 11.5H12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </button>
+      </header>
+
+      <section class="now-playing" aria-label="Now playing">
+        <div class="track-row">
+          <div class="art-box">
+            <img id="album-art" width="56" height="56" alt="Album art" hidden />
+            <div id="album-fallback" class="art-fallback" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6" />
+                <circle cx="12" cy="12" r="2.5" fill="currentColor" />
+              </svg>
+            </div>
+          </div>
+          <div class="track-meta">
+            <h1 id="track-title" class="track-title">No active media</h1>
+            <p id="track-artist" class="track-artist">Play a track in Spotify, YouTube, or a browser</p>
+          </div>
+        </div>
+
+        <div class="scrubber-row">
+          <span id="time-current" class="time-num">0:00</span>
+          <input
+            type="range"
+            id="seek-bar"
+            class="seek-bar"
+            min="0"
+            max="100"
+            value="0"
+            aria-label="Playback position"
+            disabled
+          />
+          <span id="time-total" class="time-num">0:00</span>
+        </div>
+
+        <div class="transport-row">
+          <button
+            type="button"
+            id="btn-prev"
+            class="transport-btn"
+            aria-label="Previous track"
+            disabled
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3.5 3.5V12.5M12.5 4L6.2 8L12.5 12V4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="btn-play-pause"
+            class="transport-btn transport-primary"
+            aria-label="Play or pause"
+            disabled
+          >
+            <svg id="icon-play" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M4.5 3.2L12.8 8L4.5 12.8V3.2Z" />
+            </svg>
+            <svg id="icon-pause" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" hidden>
+              <rect x="4" y="3.2" width="2.8" height="9.6" rx="0.8" />
+              <rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.8" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="btn-next"
+            class="transport-btn"
+            aria-label="Next track"
+            disabled
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M12.5 3.5V12.5M3.5 4L9.8 8L3.5 12V4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <main class="lyrics-viewport" id="lyrics-viewport" aria-label="Synced lyrics">
+        <div id="state-empty" class="lyrics-state">
+          <p class="state-title">Waiting for media playback</p>
+          <p class="state-body">Start a song in Spotify, YouTube, YouTube Music, or any browser tab to begin syncing.</p>
+        </div>
+
+        <div id="state-loading" class="lyrics-state" hidden>
+          <p class="state-title">Searching synced lyrics</p>
+          <p class="state-body">Matching track metadata against LRCLIB.</p>
+        </div>
+
+        <div id="state-error" class="lyrics-state" hidden>
+          <p class="state-title" id="error-title">No synced lyrics found</p>
+          <p class="state-body" id="error-body">Try another version or retry lookup.</p>
+          <button type="button" id="btn-retry" class="retry-btn">Retry lookup</button>
+        </div>
+
+        <div id="plain-lyrics" class="plain-lyrics" hidden></div>
+        <div id="lyrics-list" class="lyrics-list" hidden></div>
+      </main>
+
+      <footer class="card-controls">
+        <div class="control-row">
+          <div class="seg-group" role="group" aria-label="Overlay style">
+            <button type="button" id="btn-style-clean" class="seg-btn is-active" aria-pressed="true">Clean</button>
+            <button type="button" id="btn-style-kinetic" class="seg-btn" aria-pressed="false">Kinetic</button>
+          </div>
+          <div class="toggle-group">
+            <button type="button" id="btn-overlay-vis" class="ctrl-btn is-active" aria-pressed="true">Overlay On</button>
+            <button type="button" id="btn-overlay-lock" class="ctrl-btn is-active" aria-pressed="true">Locked</button>
+          </div>
+        </div>
+
+        <div class="offset-row">
+          <span id="offset-heading" class="offset-label">Track sync offset</span>
+          <div class="offset-group" role="group" aria-labelledby="offset-heading">
+            <button type="button" id="btn-offset-minus" class="offset-btn" disabled>-100ms</button>
+            <button
+              type="button"
+              id="btn-offset-reset"
+              class="offset-value"
+              title="Reset offset to 0ms"
+              disabled
+            >
+              0ms
+            </button>
+            <button type="button" id="btn-offset-plus" class="offset-btn" disabled>+100ms</button>
+          </div>
+        </div>
+      </footer>
+    </div>
+    <script type="module" src="/src/card/main.ts"></script>
+  </body>
+</html>

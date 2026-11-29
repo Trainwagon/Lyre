@@ -1,0 +1,733 @@
+mod fullscreen;
+mod lrclib;
+mod models;
+mod smtc;
+mod store;
+
+use models::{
+    AppSettings, InitialState, LyricsPayload, LyricsStatus, OverlayBounds, OverlayStyle,
+    PlaybackSync, TrackInfo,
+};
+use smtc::{should_snap_anchor, spawn_smtc_watcher, MediaCommand, SmtcEvent, SmtcSignal};
+use std::path::PathBuf;
+use std::sync::{mpsc::Sender, Arc};
+use std::time::{Duration, Instant};
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent, Wry};
+use tokio::sync::Mutex;
+
+struct PlaybackAnchor {
+    position_ms: u64,
+    anchored_at: Instant,
+    rate: f64,
+    is_playing: bool,
+    emitted_at: Instant,
+}
+
+impl PlaybackAnchor {
+    fn extrapolated_ms(&self) -> u64 {
+        if !self.is_playing {
+            return self.position_ms;
+        }
+        let elapsed = self.anchored_at.elapsed().as_secs_f64() * 1000.0;
+        let rate = if self.rate > 0.0 && self.rate.is_finite() {
+            self.rate
+        } else {
+            1.0
+        };
+        self.position_ms.saturating_add((elapsed * rate).round() as u64)
+    }
+}
+
+struct RuntimeState {
+    track: Option<TrackInfo>,
+    playback: Option<PlaybackSync>,
+    lyrics: LyricsPayload,
+    settings: AppSettings,
+    anchor: Option<PlaybackAnchor>,
+    fetch_generation: u64,
+    auto_hidden_by_fullscreen: bool,
+    data_dir: PathBuf,
+    http: reqwest::Client,
+}
+
+#[derive(Clone)]
+struct TrayMenuItems {
+    overlay_visible: CheckMenuItem<Wry>,
+    overlay_locked: CheckMenuItem<Wry>,
+    style_clean: CheckMenuItem<Wry>,
+    style_kinetic: CheckMenuItem<Wry>,
+    auto_hide_fullscreen: CheckMenuItem<Wry>,
+}
+
+#[derive(Clone)]
+struct AppState {
+    inner: Arc<Mutex<RuntimeState>>,
+    smtc_tx: Arc<std::sync::Mutex<Sender<SmtcSignal>>>,
+    tray_items: TrayMenuItems,
+}
+
+fn sync_tray_checkmarks(items: &TrayMenuItems, settings: &AppSettings) {
+    let _ = items.overlay_visible.set_checked(settings.overlay_visible);
+    let _ = items.overlay_locked.set_checked(settings.overlay_locked);
+    let _ = items
+        .style_clean
+        .set_checked(settings.overlay_style == OverlayStyle::Clean);
+    let _ = items
+        .style_kinetic
+        .set_checked(settings.overlay_style == OverlayStyle::Kinetic);
+    let _ = items
+        .auto_hide_fullscreen
+        .set_checked(settings.auto_hide_fullscreen);
+}
+
+fn apply_overlay_window_state(
+    app: &AppHandle<Wry>,
+    settings: &mut AppSettings,
+    auto_hidden_by_fullscreen: bool,
+) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.set_ignore_cursor_events(settings.overlay_locked);
+
+        if settings.overlay_locked {
+            if let (Ok(pos), Ok(size)) = (overlay.outer_position(), overlay.outer_size()) {
+                settings.overlay_bounds = Some(OverlayBounds {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                });
+            }
+        }
+
+        let should_show = settings.overlay_visible && !auto_hidden_by_fullscreen;
+        if should_show {
+            let _ = overlay.show();
+        } else {
+            let _ = overlay.hide();
+        }
+    }
+}
+
+async fn commit_settings(app: &AppHandle<Wry>, state: &AppState, mutator: impl FnOnce(&mut AppSettings)) {
+    let settings_snapshot = {
+        let mut guard = state.inner.lock().await;
+        mutator(&mut guard.settings);
+        let auto_hidden = guard.auto_hidden_by_fullscreen;
+        apply_overlay_window_state(app, &mut guard.settings, auto_hidden);
+        let _ = store::save_settings(&guard.data_dir, &guard.settings);
+        guard.settings.clone()
+    };
+    sync_tray_checkmarks(&state.tray_items, &settings_snapshot);
+    let _ = app.emit("settings-changed", &settings_snapshot);
+}
+
+#[tauri::command]
+async fn get_initial_state(state: State<'_, AppState>) -> Result<InitialState, String> {
+    let guard = state.inner.lock().await;
+    let playback = guard.playback.as_ref().map(|pb| {
+        let pos = guard
+            .anchor
+            .as_ref()
+            .map(|a| a.extrapolated_ms())
+            .unwrap_or(pb.position_ms);
+        PlaybackSync {
+            position_ms: if pb.duration_ms > 0 {
+                pos.min(pb.duration_ms)
+            } else {
+                pos
+            },
+            ..pb.clone()
+        }
+    });
+    Ok(InitialState {
+        track: guard.track.clone(),
+        playback,
+        lyrics: guard.lyrics.clone(),
+        settings: guard.settings.clone(),
+    })
+}
+
+fn send_smtc_command(state: &State<'_, AppState>, cmd: MediaCommand) {
+    if let Ok(tx) = state.smtc_tx.lock() {
+        let _ = tx.send(SmtcSignal::Command(cmd));
+    }
+}
+
+#[tauri::command]
+async fn media_play_pause(state: State<'_, AppState>) -> Result<(), String> {
+    send_smtc_command(&state, MediaCommand::PlayPause);
+    Ok(())
+}
+
+#[tauri::command]
+async fn media_next(state: State<'_, AppState>) -> Result<(), String> {
+    send_smtc_command(&state, MediaCommand::Next);
+    Ok(())
+}
+
+#[tauri::command]
+async fn media_prev(state: State<'_, AppState>) -> Result<(), String> {
+    send_smtc_command(&state, MediaCommand::Prev);
+    Ok(())
+}
+
+#[tauri::command]
+async fn media_seek(position_ms: u64, state: State<'_, AppState>) -> Result<(), String> {
+    send_smtc_command(&state, MediaCommand::Seek(position_ms));
+    Ok(())
+}
+
+#[tauri::command]
+async fn adjust_offset(
+    delta_ms: i64,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let (settings_snap, playback_snap) = {
+        let mut guard = state.inner.lock().await;
+        let Some(track_key) = guard.track.as_ref().map(|t| t.track_key.clone()) else {
+            return Ok(());
+        };
+        let next = store::get_track_offset(&guard.settings, &track_key)
+            .saturating_add(delta_ms)
+            .clamp(-30_000, 30_000);
+        store::set_track_offset(&mut guard.settings, &track_key, next);
+        let _ = store::save_settings(&guard.data_dir, &guard.settings);
+        if let Some(ref mut pb) = guard.playback {
+            pb.offset_ms = next;
+        }
+        (guard.settings.clone(), guard.playback.clone())
+    };
+    let _ = app.emit("settings-changed", &settings_snap);
+    if let Some(pb) = playback_snap {
+        let _ = app.emit("playback-sync", &pb);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn reset_offset(app: AppHandle<Wry>, state: State<'_, AppState>) -> Result<(), String> {
+    let (settings_snap, playback_snap) = {
+        let mut guard = state.inner.lock().await;
+        let Some(track_key) = guard.track.as_ref().map(|t| t.track_key.clone()) else {
+            return Ok(());
+        };
+        store::set_track_offset(&mut guard.settings, &track_key, 0);
+        let _ = store::save_settings(&guard.data_dir, &guard.settings);
+        if let Some(ref mut pb) = guard.playback {
+            pb.offset_ms = 0;
+        }
+        (guard.settings.clone(), guard.playback.clone())
+    };
+    let _ = app.emit("settings-changed", &settings_snap);
+    if let Some(pb) = playback_snap {
+        let _ = app.emit("playback-sync", &pb);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn retry_lyrics(app: AppHandle<Wry>, state: State<'_, AppState>) -> Result<(), String> {
+    let (track, generation, data_dir, http) = {
+        let mut guard = state.inner.lock().await;
+        let Some(track) = guard.track.clone() else {
+            return Ok(());
+        };
+        guard.fetch_generation += 1;
+        let loading = LyricsPayload {
+            track_key: track.track_key.clone(),
+            status: LyricsStatus::Loading,
+            lines: Vec::new(),
+            plain_lyrics: None,
+            error_message: None,
+        };
+        guard.lyrics = loading.clone();
+        let _ = app.emit("lyrics-loaded", &loading);
+        (
+            track,
+            guard.fetch_generation,
+            guard.data_dir.clone(),
+            guard.http.clone(),
+        )
+    };
+
+    let shared = state.inner.clone();
+    tauri::async_runtime::spawn(async move {
+        let payload = lrclib::fetch_lyrics(&http, &data_dir, &track, true).await;
+        let mut guard = shared.lock().await;
+        if guard.fetch_generation == generation {
+            guard.lyrics = payload.clone();
+            let _ = app.emit("lyrics-loaded", &payload);
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_overlay_locked(
+    locked: bool,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    commit_settings(&app, &state, |s| s.overlay_locked = locked).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_overlay_style(
+    style: OverlayStyle,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    commit_settings(&app, &state, |s| s.overlay_style = style).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_overlay_visible(
+    visible: bool,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    commit_settings(&app, &state, |s| s.overlay_visible = visible).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_auto_hide_fullscreen(
+    enabled: bool,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    commit_settings(&app, &state, |s| s.auto_hide_fullscreen = enabled).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_card(app: AppHandle<Wry>) -> Result<(), String> {
+    if let Some(card) = app.get_webview_window("card") {
+        let _ = card.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn toggle_card(app: AppHandle<Wry>) -> Result<(), String> {
+    if let Some(card) = app.get_webview_window("card") {
+        if card.is_visible().unwrap_or(false) {
+            let _ = card.hide();
+        } else {
+            let _ = card.show();
+            let _ = card.set_focus();
+        }
+    }
+    Ok(())
+}
+
+fn position_overlay_on_startup(app: &AppHandle<Wry>, settings: &AppSettings) {
+    let Some(overlay) = app.get_webview_window("overlay") else {
+        return;
+    };
+    if let Some(bounds) = settings.overlay_bounds {
+        let _ = overlay.set_size(PhysicalSize::new(bounds.width.max(320), bounds.height.max(120)));
+        let _ = overlay.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+    } else if let Ok(Some(monitor)) = overlay.primary_monitor() {
+        let m_pos = monitor.position();
+        let m_size = monitor.size();
+        let win_size = overlay
+            .outer_size()
+            .unwrap_or_else(|_| PhysicalSize::new(960, 300));
+        let x = m_pos.x + ((m_size.width as i32 - win_size.width as i32) / 2);
+        let y = m_pos.y + ((m_size.height as i32 * 72) / 100) - (win_size.height as i32 / 2);
+        let _ = overlay.set_position(PhysicalPosition::new(x, y));
+    }
+    let _ = overlay.set_ignore_cursor_events(settings.overlay_locked);
+    if settings.overlay_visible {
+        let _ = overlay.show();
+    } else {
+        let _ = overlay.hide();
+    }
+}
+
+fn spawn_smtc_consumer(
+    app: AppHandle<Wry>,
+    shared: Arc<Mutex<RuntimeState>>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<SmtcEvent>,
+) {
+    tauri::async_runtime::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                SmtcEvent::Cleared => {
+                    let should_emit = {
+                        let mut guard = shared.lock().await;
+                        if guard.track.is_none() {
+                            false
+                        } else {
+                            guard.fetch_generation += 1;
+                            guard.track = None;
+                            guard.playback = None;
+                            guard.anchor = None;
+                            guard.lyrics = LyricsPayload::default();
+                            true
+                        }
+                    };
+                    if should_emit {
+                        let _ = app.emit("track-changed", Option::<TrackInfo>::None);
+                        let _ = app.emit("playback-sync", Option::<PlaybackSync>::None);
+                        let _ = app.emit("lyrics-loaded", &LyricsPayload::default());
+                    }
+                }
+                SmtcEvent::Update(snap) => {
+                    let mut fetch_job: Option<(TrackInfo, u64, PathBuf, reqwest::Client)> = None;
+                    let mut emit_track: Option<TrackInfo> = None;
+                    let mut emit_loading: Option<LyricsPayload> = None;
+                    let mut emit_pb: Option<PlaybackSync> = None;
+
+                    {
+                        let mut guard = shared.lock().await;
+                        let prev_key = guard
+                            .track
+                            .as_ref()
+                            .map(|t| t.track_key.as_str())
+                            .unwrap_or("");
+                        let track_changed = prev_key != snap.track.track_key;
+
+                        if track_changed {
+                            guard.fetch_generation += 1;
+                            let gen = guard.fetch_generation;
+                            guard.track = Some(snap.track.clone());
+                            let loading = LyricsPayload {
+                                track_key: snap.track.track_key.clone(),
+                                status: LyricsStatus::Loading,
+                                lines: Vec::new(),
+                                plain_lyrics: None,
+                                error_message: None,
+                            };
+                            guard.lyrics = loading.clone();
+                            emit_track = Some(snap.track.clone());
+                            emit_loading = Some(loading);
+                            fetch_job = Some((
+                                snap.track.clone(),
+                                gen,
+                                guard.data_dir.clone(),
+                                guard.http.clone(),
+                            ));
+                        }
+
+                        let (extrapolated, prev_playing) = match guard.anchor.as_ref() {
+                            Some(a) => (a.extrapolated_ms(), a.is_playing),
+                            None => (snap.position_ms, !snap.is_playing),
+                        };
+                        let playing_changed = prev_playing != snap.is_playing;
+                        let heartbeat_due = guard
+                            .anchor
+                            .as_ref()
+                            .map(|a| snap.is_playing && a.emitted_at.elapsed() >= Duration::from_secs(2))
+                            .unwrap_or(true);
+
+                        let snap_needed = should_snap_anchor(
+                            extrapolated,
+                            snap.position_ms,
+                            playing_changed,
+                            track_changed,
+                        );
+
+                        if snap_needed || heartbeat_due {
+                            let chosen_pos = if snap_needed || !snap.timeline_valid {
+                                snap.position_ms
+                            } else {
+                                extrapolated
+                            };
+                            let offset_ms =
+                                store::get_track_offset(&guard.settings, &snap.track.track_key);
+                            let pb = PlaybackSync {
+                                track_key: snap.track.track_key.clone(),
+                                position_ms: chosen_pos,
+                                duration_ms: snap.track.duration_ms,
+                                playback_rate: snap.playback_rate,
+                                is_playing: snap.is_playing,
+                                offset_ms,
+                            };
+                            let now = Instant::now();
+                            guard.anchor = Some(PlaybackAnchor {
+                                position_ms: chosen_pos,
+                                anchored_at: now,
+                                rate: snap.playback_rate,
+                                is_playing: snap.is_playing,
+                                emitted_at: now,
+                            });
+                            guard.playback = Some(pb.clone());
+                            emit_pb = Some(pb);
+                        }
+                    }
+
+                    if let Some(track) = emit_track {
+                        let _ = app.emit("track-changed", &track);
+                    }
+                    if let Some(loading) = emit_loading {
+                        let _ = app.emit("lyrics-loaded", &loading);
+                    }
+                    if let Some(pb) = emit_pb {
+                        let _ = app.emit("playback-sync", &pb);
+                    }
+
+                    if let Some((track, generation, data_dir, http)) = fetch_job {
+                        let app_clone = app.clone();
+                        let shared_clone = shared.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let payload = lrclib::fetch_lyrics(&http, &data_dir, &track, false).await;
+                            let mut guard = shared_clone.lock().await;
+                            if guard.fetch_generation == generation {
+                                guard.lyrics = payload.clone();
+                                let _ = app_clone.emit("lyrics-loaded", &payload);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn spawn_fullscreen_watcher(app: AppHandle<Wry>, shared: Arc<Mutex<RuntimeState>>) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            interval.tick().await;
+            let mut own_hwnds = Vec::new();
+            for label in ["overlay", "card"] {
+                if let Some(win) = app.get_webview_window(label) {
+                    if let Ok(hwnd) = win.hwnd() {
+                        own_hwnds.push(hwnd.0 as isize);
+                    }
+                }
+            }
+
+            let is_fs = fullscreen::is_foreground_fullscreen(&own_hwnds);
+            let mut guard = shared.lock().await;
+            let want_hidden = guard.settings.auto_hide_fullscreen && is_fs;
+            if want_hidden != guard.auto_hidden_by_fullscreen {
+                guard.auto_hidden_by_fullscreen = want_hidden;
+                if let Some(overlay) = app.get_webview_window("overlay") {
+                    if guard.settings.overlay_visible && !want_hidden {
+                        let _ = overlay.show();
+                    } else {
+                        let _ = overlay.hide();
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let data_dir = handle
+                .path()
+                .data_dir()
+                .or_else(|_| handle.path().app_data_dir())
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("Lyre");
+            let settings = store::load_settings(&data_dir);
+
+            position_overlay_on_startup(&handle, &settings);
+
+            let item_card = MenuItemBuilder::with_id("toggle_card", "Show / Hide Player Card")
+                .build(app)?;
+            let item_overlay = CheckMenuItemBuilder::with_id("toggle_overlay", "Show Screen Lyrics")
+                .checked(settings.overlay_visible)
+                .build(app)?;
+            let item_lock = CheckMenuItemBuilder::with_id("toggle_lock", "Lock Overlay Position")
+                .checked(settings.overlay_locked)
+                .build(app)?;
+            let item_clean = CheckMenuItemBuilder::with_id("style_clean", "Style: Clean")
+                .checked(settings.overlay_style == OverlayStyle::Clean)
+                .build(app)?;
+            let item_kinetic =
+                CheckMenuItemBuilder::with_id("style_kinetic", "Style: Kinetic Aesthetic")
+                    .checked(settings.overlay_style == OverlayStyle::Kinetic)
+                    .build(app)?;
+            let item_fs =
+                CheckMenuItemBuilder::with_id("toggle_fullscreen", "Auto-Hide in Fullscreen")
+                    .checked(settings.auto_hide_fullscreen)
+                    .build(app)?;
+            let item_quit = MenuItemBuilder::with_id("quit", "Quit Lyre").build(app)?;
+
+            let tray_menu = MenuBuilder::new(app)
+                .item(&item_card)
+                .separator()
+                .item(&item_overlay)
+                .item(&item_lock)
+                .separator()
+                .item(&item_clean)
+                .item(&item_kinetic)
+                .separator()
+                .item(&item_fs)
+                .separator()
+                .item(&item_quit)
+                .build()?;
+
+            let tray_items = TrayMenuItems {
+                overlay_visible: item_overlay,
+                overlay_locked: item_lock,
+                style_clean: item_clean,
+                style_kinetic: item_kinetic,
+                auto_hide_fullscreen: item_fs,
+            };
+
+            let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
+            let smtc_tx = spawn_smtc_watcher(ev_tx);
+
+            let http = reqwest::Client::builder()
+                .timeout(Duration::from_secs(8))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+
+            let shared = Arc::new(Mutex::new(RuntimeState {
+                track: None,
+                playback: None,
+                lyrics: LyricsPayload::default(),
+                settings,
+                anchor: None,
+                fetch_generation: 0,
+                auto_hidden_by_fullscreen: false,
+                data_dir,
+                http,
+            }));
+
+            let app_state = AppState {
+                inner: shared.clone(),
+                smtc_tx: Arc::new(std::sync::Mutex::new(smtc_tx)),
+                tray_items: tray_items.clone(),
+            };
+            app.manage(app_state);
+
+            let mut tray_builder = TrayIconBuilder::with_id("lyre-tray")
+                .tooltip("Lyre")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(card) = app.get_webview_window("card") {
+                            if card.is_visible().unwrap_or(false) {
+                                let _ = card.hide();
+                            } else {
+                                let _ = card.show();
+                                let _ = card.set_focus();
+                            }
+                        }
+                    }
+                })
+                .on_menu_event(|app, event| {
+                    let id = event.id().as_ref().to_string();
+                    if id == "quit" {
+                        app.exit(0);
+                        return;
+                    }
+                    if id == "toggle_card" {
+                        if let Some(card) = app.get_webview_window("card") {
+                            if card.is_visible().unwrap_or(false) {
+                                let _ = card.hide();
+                            } else {
+                                let _ = card.show();
+                                let _ = card.set_focus();
+                            }
+                        }
+                        return;
+                    }
+                    let app_h = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let st = app_h.state::<AppState>();
+                        match id.as_str() {
+                            "toggle_overlay" => {
+                                commit_settings(&app_h, &st, |s| {
+                                    s.overlay_visible = !s.overlay_visible;
+                                })
+                                .await;
+                            }
+                            "toggle_lock" => {
+                                commit_settings(&app_h, &st, |s| {
+                                    s.overlay_locked = !s.overlay_locked;
+                                })
+                                .await;
+                            }
+                            "style_clean" => {
+                                commit_settings(&app_h, &st, |s| {
+                                    s.overlay_style = OverlayStyle::Clean;
+                                })
+                                .await;
+                            }
+                            "style_kinetic" => {
+                                commit_settings(&app_h, &st, |s| {
+                                    s.overlay_style = OverlayStyle::Kinetic;
+                                })
+                                .await;
+                            }
+                            "toggle_fullscreen" => {
+                                commit_settings(&app_h, &st, |s| {
+                                    s.auto_hide_fullscreen = !s.auto_hide_fullscreen;
+                                })
+                                .await;
+                            }
+                            _ => {}
+                        }
+                    });
+                });
+
+            let tray_icon = tauri::include_image!("icons/32x32.png");
+            tray_builder = tray_builder.icon(tray_icon);
+            let tray = tray_builder.build(app)?;
+            let tray_ok = tray.set_tooltip(Some("Lyre")).is_ok();
+            let card_vis = if let Some(card) = app.get_webview_window("card") {
+                let _ = card.center();
+                let _ = card.show();
+                let _ = card.set_focus();
+                card.is_visible().ok()
+            } else {
+                None
+            };
+            eprintln!("[lyre] ready (tray_ok={tray_ok}, card_visible={card_vis:?})");
+
+            spawn_smtc_consumer(handle.clone(), shared.clone(), ev_rx);
+            spawn_fullscreen_watcher(handle, shared);
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "card" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_initial_state,
+            media_play_pause,
+            media_next,
+            media_prev,
+            media_seek,
+            adjust_offset,
+            reset_offset,
+            retry_lyrics,
+            set_overlay_locked,
+            set_overlay_style,
+            set_overlay_visible,
+            set_auto_hide_fullscreen,
+            hide_card,
+            toggle_card,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Lyre");
+}

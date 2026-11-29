@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lyre Screen Lyrics</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Oswald:wght@700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      media="print"
+      onload="this.media='all'"
+    />
+    <link rel="stylesheet" href="/src/overlay/style.css" />
+  </head>
+  <body>
+    <div class="overlay-frame">
+      <header class="unlock-bar" data-tauri-drag-region>
+        <span class="unlock-label" data-tauri-drag-region>Drag to reposition overlay</span>
+        <button type="button" id="btn-lock" class="lock-btn">Lock Position</button>
+      </header>
+
+      <main id="stage" class="stage" aria-live="polite" aria-atomic="true">
+        <div id="clean-view" class="clean-view" hidden>
+          <p id="clean-current" class="clean-current"></p>
+          <p id="clean-next" class="clean-next"></p>
+        </div>
+
+        <div id="kinetic-view" class="kinetic-view" hidden>
+          <div id="kinetic-hero" class="kinetic-hero" aria-hidden="true"></div>
+          <p id="kinetic-phrase" class="kinetic-phrase"></p>
+        </div>
+
+        <p id="unlock-preview" class="unlock-preview" hidden>
+          Lyre Overlay ready. Play a track in Spotify, YouTube, or a browser.
+        </p>
+      </main>
+    </div>
+    <script type="module" src="/src/overlay/main.ts"></script>
+  </body>
+</html>

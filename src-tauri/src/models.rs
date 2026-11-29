@@ -1,0 +1,112 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OverlayStyle {
+    #[default]
+    Clean,
+    Kinetic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub overlay_style: OverlayStyle,
+    pub overlay_locked: bool,
+    pub overlay_visible: bool,
+    pub auto_hide_fullscreen: bool,
+    pub overlay_bounds: Option<OverlayBounds>,
+    pub track_offsets: HashMap<String, i64>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            overlay_style: OverlayStyle::Clean,
+            overlay_locked: true,
+            overlay_visible: true,
+            auto_hide_fullscreen: true,
+            overlay_bounds: None,
+            track_offsets: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackInfo {
+    pub track_key: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub source_app: String,
+    pub duration_ms: u64,
+    pub thumbnail_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackSync {
+    pub track_key: String,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub playback_rate: f64,
+    pub is_playing: bool,
+    pub offset_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricWord {
+    pub time_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricLine {
+    pub time_ms: u64,
+    pub text: String,
+    pub words: Option<Vec<LyricWord>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricsStatus {
+    #[default]
+    Idle,
+    Loading,
+    Synced,
+    Plain,
+    NotFound,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsPayload {
+    pub track_key: String,
+    pub status: LyricsStatus,
+    pub lines: Vec<LyricLine>,
+    pub plain_lyrics: Option<String>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitialState {
+    pub track: Option<TrackInfo>,
+    pub playback: Option<PlaybackSync>,
+    pub lyrics: LyricsPayload,
+    pub settings: AppSettings,
+}

@@ -1,8 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { findActiveLineIndex, PlaybackClock } from "../shared/clock.ts";
-import { DEFAULT_ACCENT, extractAccentColor } from "../shared/color.ts";
-import { planKineticLine, type KineticPlan } from "../shared/kinetic.ts";
+import { DEFAULT_ACCENT, extractAccentColor, type AccentPalette } from "../shared/color.ts";
+import {
+  findActiveBeatIndex,
+  planKineticLine,
+  type KineticBeat,
+  type KineticPlan,
+} from "../shared/kinetic.ts";
 import type {
   AppSettings,
   InitialState,
@@ -36,41 +41,47 @@ let currentSettings: AppSettings = {
   overlayStyle: "clean",
   overlayLocked: true,
   overlayVisible: true,
+  overlayFullscreenCanvas: false,
+  cardMode: "full",
   autoHideFullscreen: true,
   overlayBounds: null,
   trackOffsets: {},
 };
 
 let activeLineIdx = -2;
+let activeBeatIdx = -2;
 let activePlan: KineticPlan | null = null;
 let wordEls: HTMLSpanElement[] = [];
 let prevHeroWord: string | null = null;
 let rafId: number | null = null;
 let accentToken = 0;
 
-function applyAccent(hex: string, glow: string, heroGradient: string): void {
+function applyAccent(palette: AccentPalette): void {
   const root = document.documentElement.style;
-  root.setProperty("--accent", hex);
-  root.setProperty("--accent-glow", glow);
-  root.setProperty("--hero-gradient", heroGradient);
+  root.setProperty("--accent", palette.hex);
+  root.setProperty("--accent-bright", palette.hexBright);
+  root.setProperty("--accent-glow", palette.glow);
+  root.setProperty("--hero-gradient", palette.heroGradient);
 }
 
 async function updateTrackAccent(track: TrackInfo | null): Promise<void> {
   const token = ++accentToken;
   if (!track?.thumbnailDataUrl) {
-    applyAccent(DEFAULT_ACCENT.hex, DEFAULT_ACCENT.glow, DEFAULT_ACCENT.heroGradient);
+    applyAccent(DEFAULT_ACCENT);
     return;
   }
   const palette = await extractAccentColor(track.thumbnailDataUrl);
   if (token === accentToken) {
-    applyAccent(palette.hex, palette.glow, palette.heroGradient);
+    applyAccent(palette);
   }
 }
 
 function applySettingsUi(settings: AppSettings): void {
   currentSettings = settings;
   document.body.classList.toggle("is-unlocked", !settings.overlayLocked);
+  document.body.classList.toggle("is-full-canvas", settings.overlayFullscreenCanvas);
   activeLineIdx = -2;
+  activeBeatIdx = -2;
   renderFrame(performance.now());
   ensureLoop();
 }
@@ -81,9 +92,35 @@ function clearViews(): void {
   cleanCurrent.textContent = "";
   cleanNext.textContent = "";
   kineticHero.textContent = "";
+  kineticHero.dataset.text = "";
   kineticPhrase.textContent = "";
   wordEls = [];
   activePlan = null;
+  activeBeatIdx = -2;
+}
+
+function mountBeat(beat: KineticBeat): void {
+  kineticView.dataset.zone = beat.zone;
+
+  if (beat.heroWord) {
+    kineticHero.style.animation = "none";
+    void kineticHero.offsetWidth;
+    kineticHero.style.animation = "";
+    kineticHero.textContent = beat.heroWord;
+    kineticHero.dataset.text = beat.heroWord;
+  } else {
+    kineticHero.textContent = "";
+    kineticHero.dataset.text = "";
+  }
+
+  kineticPhrase.textContent = "";
+  wordEls = beat.words.map((w) => {
+    const span = document.createElement("span");
+    span.className = w.isAccent ? "k-word is-accent" : "k-word";
+    span.textContent = w.text;
+    kineticPhrase.appendChild(span);
+    return span;
+  });
 }
 
 function renderActiveLine(idx: number, nowMs: number): void {
@@ -121,43 +158,40 @@ function renderActiveLine(idx: number, nowMs: number): void {
     const plan = planKineticLine(line, idx, nextStart, prevHeroWord);
     activePlan = plan;
     prevHeroWord = plan.heroWord;
-
-    kineticView.dataset.layout = plan.layout;
-
-    if (plan.layout === "layered-hero" && plan.heroWord) {
-      kineticHero.style.animation = "none";
-      void kineticHero.offsetWidth;
-      kineticHero.style.animation = "";
-      kineticHero.textContent = plan.heroWord;
-    } else {
-      kineticHero.textContent = "";
-    }
-
-    kineticPhrase.textContent = "";
-    wordEls = plan.words.map((w) => {
-      const span = document.createElement("span");
-      span.className = w.isAccent ? "k-word is-accent" : "k-word";
-      span.textContent = w.text;
-      kineticPhrase.appendChild(span);
-      return span;
-    });
+    activeBeatIdx = -2;
   }
 
-  if (activePlan) {
-    for (let i = 0; i < activePlan.words.length; i++) {
-      const el = wordEls[i];
-      if (!el) continue;
-      if (nowMs >= activePlan.words[i].startMs) {
-        el.classList.add("is-revealed");
-      } else {
-        el.classList.remove("is-revealed");
-      }
+  if (!activePlan || activePlan.beats.length === 0) {
+    clearViews();
+    return;
+  }
+
+  const beatIdx = findActiveBeatIndex(activePlan.beats, nowMs);
+  const beat = activePlan.beats[beatIdx];
+  if (!beat) return;
+
+  if (beatIdx !== activeBeatIdx) {
+    mountBeat(beat);
+    activeBeatIdx = beatIdx;
+  }
+
+  for (let i = 0; i < beat.words.length; i++) {
+    const el = wordEls[i];
+    if (!el) continue;
+    if (nowMs >= beat.words[i].startMs) {
+      el.classList.add("is-revealed");
+    } else {
+      el.classList.remove("is-revealed");
     }
   }
 }
 
 function renderFrame(perfNow: number): void {
-  if (!currentSettings.overlayVisible || currentLyrics.status !== "synced" || currentLyrics.lines.length === 0) {
+  if (
+    !currentSettings.overlayVisible ||
+    currentLyrics.status !== "synced" ||
+    currentLyrics.lines.length === 0
+  ) {
     activeLineIdx = -2;
     clearViews();
     unlockPreview.hidden = currentSettings.overlayLocked;
@@ -209,6 +243,8 @@ lockBtn.addEventListener("click", () => {
 });
 
 async function init(): Promise<void> {
+  applyAccent(DEFAULT_ACCENT);
+
   if (!inTauri) {
     applySettingsUi({ ...currentSettings, overlayLocked: false });
     return;
@@ -225,6 +261,7 @@ async function init(): Promise<void> {
     currentTrack = event.payload;
     prevHeroWord = null;
     activeLineIdx = -2;
+    activeBeatIdx = -2;
     void updateTrackAccent(currentTrack);
     renderFrame(performance.now());
   });
@@ -238,6 +275,7 @@ async function init(): Promise<void> {
   await listen<LyricsPayload>("lyrics-loaded", (event) => {
     currentLyrics = event.payload;
     activeLineIdx = -2;
+    activeBeatIdx = -2;
     activePlan = null;
     renderFrame(performance.now());
     ensureLoop();

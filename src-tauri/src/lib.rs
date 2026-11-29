@@ -5,7 +5,7 @@ mod smtc;
 mod store;
 
 use models::{
-    AppSettings, InitialState, LyricsPayload, LyricsStatus, OverlayBounds, OverlayStyle,
+    AppSettings, CardMode, InitialState, LyricsPayload, LyricsStatus, OverlayBounds, OverlayStyle,
     PlaybackSync, TrackInfo,
 };
 use smtc::{should_snap_anchor, spawn_smtc_watcher, MediaCommand, SmtcEvent, SmtcSignal};
@@ -14,7 +14,10 @@ use std::sync::{mpsc::Sender, Arc};
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent, Wry};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent,
+    Wry,
+};
 use tokio::sync::Mutex;
 
 struct PlaybackAnchor {
@@ -56,6 +59,7 @@ struct RuntimeState {
 struct TrayMenuItems {
     overlay_visible: CheckMenuItem<Wry>,
     overlay_locked: CheckMenuItem<Wry>,
+    overlay_fullscreen_canvas: CheckMenuItem<Wry>,
     style_clean: CheckMenuItem<Wry>,
     style_kinetic: CheckMenuItem<Wry>,
     auto_hide_fullscreen: CheckMenuItem<Wry>,
@@ -72,6 +76,9 @@ fn sync_tray_checkmarks(items: &TrayMenuItems, settings: &AppSettings) {
     let _ = items.overlay_visible.set_checked(settings.overlay_visible);
     let _ = items.overlay_locked.set_checked(settings.overlay_locked);
     let _ = items
+        .overlay_fullscreen_canvas
+        .set_checked(settings.overlay_fullscreen_canvas);
+    let _ = items
         .style_clean
         .set_checked(settings.overlay_style == OverlayStyle::Clean);
     let _ = items
@@ -82,15 +89,25 @@ fn sync_tray_checkmarks(items: &TrayMenuItems, settings: &AppSettings) {
         .set_checked(settings.auto_hide_fullscreen);
 }
 
-fn apply_overlay_window_state(
-    app: &AppHandle<Wry>,
-    settings: &mut AppSettings,
-    auto_hidden_by_fullscreen: bool,
-) {
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.set_ignore_cursor_events(settings.overlay_locked);
+fn apply_card_mode_window(app: &AppHandle<Wry>, mode: CardMode) {
+    if let Some(card) = app.get_webview_window("card") {
+        let (w, h, on_top) = match mode {
+            CardMode::Full => (390.0, 590.0, false),
+            CardMode::Mini => (308.0, 122.0, true),
+            CardMode::Micro => (252.0, 68.0, true),
+        };
+        let _ = card.set_size(LogicalSize::new(w, h));
+        let _ = card.set_always_on_top(on_top);
+    }
+}
 
-        if settings.overlay_locked {
+fn apply_overlay_geometry(
+    overlay: &tauri::WebviewWindow<Wry>,
+    settings: &mut AppSettings,
+    was_fullscreen_canvas: bool,
+) {
+    if settings.overlay_fullscreen_canvas {
+        if !was_fullscreen_canvas {
             if let (Ok(pos), Ok(size)) = (overlay.outer_position(), overlay.outer_size()) {
                 settings.overlay_bounds = Some(OverlayBounds {
                     x: pos.x,
@@ -100,6 +117,51 @@ fn apply_overlay_window_state(
                 });
             }
         }
+        if let Ok(Some(mon)) = overlay
+            .current_monitor()
+            .and_then(|m| if m.is_some() { Ok(m) } else { overlay.primary_monitor() })
+        {
+            let _ = overlay.set_position(*mon.position());
+            let _ = overlay.set_size(*mon.size());
+        }
+    } else if was_fullscreen_canvas {
+        if let Some(bounds) = settings.overlay_bounds {
+            let _ = overlay.set_size(PhysicalSize::new(bounds.width.max(320), bounds.height.max(120)));
+            let _ = overlay.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+        } else if let Ok(Some(mon)) = overlay
+            .current_monitor()
+            .and_then(|m| if m.is_some() { Ok(m) } else { overlay.primary_monitor() })
+        {
+            let m_pos = mon.position();
+            let m_size = mon.size();
+            let w = 960u32.min(m_size.width);
+            let h = 300u32.min(m_size.height);
+            let x = m_pos.x + ((m_size.width as i32 - w as i32) / 2);
+            let y = m_pos.y + ((m_size.height as i32 * 72) / 100) - (h as i32 / 2);
+            let _ = overlay.set_size(PhysicalSize::new(w, h));
+            let _ = overlay.set_position(PhysicalPosition::new(x, y));
+        }
+    } else if settings.overlay_locked {
+        if let (Ok(pos), Ok(size)) = (overlay.outer_position(), overlay.outer_size()) {
+            settings.overlay_bounds = Some(OverlayBounds {
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+            });
+        }
+    }
+}
+
+fn apply_overlay_window_state(
+    app: &AppHandle<Wry>,
+    settings: &mut AppSettings,
+    was_fullscreen_canvas: bool,
+    auto_hidden_by_fullscreen: bool,
+) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.set_ignore_cursor_events(settings.overlay_locked);
+        apply_overlay_geometry(&overlay, settings, was_fullscreen_canvas);
 
         let should_show = settings.overlay_visible && !auto_hidden_by_fullscreen;
         if should_show {
@@ -113,9 +175,14 @@ fn apply_overlay_window_state(
 async fn commit_settings(app: &AppHandle<Wry>, state: &AppState, mutator: impl FnOnce(&mut AppSettings)) {
     let settings_snapshot = {
         let mut guard = state.inner.lock().await;
+        let prev_fs_canvas = guard.settings.overlay_fullscreen_canvas;
+        let prev_card_mode = guard.settings.card_mode;
         mutator(&mut guard.settings);
         let auto_hidden = guard.auto_hidden_by_fullscreen;
-        apply_overlay_window_state(app, &mut guard.settings, auto_hidden);
+        apply_overlay_window_state(app, &mut guard.settings, prev_fs_canvas, auto_hidden);
+        if guard.settings.card_mode != prev_card_mode {
+            apply_card_mode_window(app, guard.settings.card_mode);
+        }
         let _ = store::save_settings(&guard.data_dir, &guard.settings);
         guard.settings.clone()
     };
@@ -296,6 +363,78 @@ async fn set_overlay_visible(
 }
 
 #[tauri::command]
+async fn set_overlay_fullscreen_canvas(
+    enabled: bool,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    commit_settings(&app, &state, |s| s.overlay_fullscreen_canvas = enabled).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn move_overlay_next_monitor(
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let Some(overlay) = app.get_webview_window("overlay") else {
+        return Ok(());
+    };
+    let Ok(monitors) = overlay.available_monitors() else {
+        return Ok(());
+    };
+    if monitors.len() < 2 {
+        return Ok(());
+    }
+    let current_pos = overlay
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| *m.position());
+    let cur_idx = current_pos
+        .and_then(|cp| monitors.iter().position(|m| *m.position() == cp))
+        .unwrap_or(0);
+    let next_mon = &monitors[(cur_idx + 1) % monitors.len()];
+    let m_pos = next_mon.position();
+    let m_size = next_mon.size();
+
+    let settings_snapshot = {
+        let mut guard = state.inner.lock().await;
+        if guard.settings.overlay_fullscreen_canvas {
+            let _ = overlay.set_position(*m_pos);
+            let _ = overlay.set_size(*m_size);
+        } else {
+            let win_size = overlay
+                .outer_size()
+                .unwrap_or_else(|_| PhysicalSize::new(960, 300));
+            let x = m_pos.x + ((m_size.width as i32 - win_size.width as i32) / 2);
+            let y = m_pos.y + ((m_size.height as i32 * 72) / 100) - (win_size.height as i32 / 2);
+            let _ = overlay.set_position(PhysicalPosition::new(x, y));
+            guard.settings.overlay_bounds = Some(OverlayBounds {
+                x,
+                y,
+                width: win_size.width,
+                height: win_size.height,
+            });
+        }
+        let _ = store::save_settings(&guard.data_dir, &guard.settings);
+        guard.settings.clone()
+    };
+    let _ = app.emit("settings-changed", &settings_snapshot);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_card_mode(
+    mode: CardMode,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    commit_settings(&app, &state, |s| s.card_mode = mode).await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn set_auto_hide_fullscreen(
     enabled: bool,
     app: AppHandle<Wry>,
@@ -330,7 +469,15 @@ fn position_overlay_on_startup(app: &AppHandle<Wry>, settings: &AppSettings) {
     let Some(overlay) = app.get_webview_window("overlay") else {
         return;
     };
-    if let Some(bounds) = settings.overlay_bounds {
+    if settings.overlay_fullscreen_canvas {
+        if let Ok(Some(mon)) = overlay
+            .current_monitor()
+            .and_then(|m| if m.is_some() { Ok(m) } else { overlay.primary_monitor() })
+        {
+            let _ = overlay.set_position(*mon.position());
+            let _ = overlay.set_size(*mon.size());
+        }
+    } else if let Some(bounds) = settings.overlay_bounds {
         let _ = overlay.set_size(PhysicalSize::new(bounds.width.max(320), bounds.height.max(120)));
         let _ = overlay.set_position(PhysicalPosition::new(bounds.x, bounds.y));
     } else if let Ok(Some(monitor)) = overlay.primary_monitor() {
@@ -497,15 +644,20 @@ fn spawn_fullscreen_watcher(app: AppHandle<Wry>, shared: Arc<Mutex<RuntimeState>
         loop {
             interval.tick().await;
             let mut own_hwnds = Vec::new();
+            let mut overlay_hwnd = None;
             for label in ["overlay", "card"] {
                 if let Some(win) = app.get_webview_window(label) {
                     if let Ok(hwnd) = win.hwnd() {
-                        own_hwnds.push(hwnd.0 as isize);
+                        let raw = hwnd.0 as isize;
+                        own_hwnds.push(raw);
+                        if label == "overlay" {
+                            overlay_hwnd = Some(raw);
+                        }
                     }
                 }
             }
 
-            let is_fs = fullscreen::is_foreground_fullscreen(&own_hwnds);
+            let is_fs = fullscreen::is_foreground_fullscreen(&own_hwnds, overlay_hwnd);
             let mut guard = shared.lock().await;
             let want_hidden = guard.settings.auto_hide_fullscreen && is_fs;
             if want_hidden != guard.auto_hidden_by_fullscreen {
@@ -536,6 +688,7 @@ pub fn run() {
             let settings = store::load_settings(&data_dir);
 
             position_overlay_on_startup(&handle, &settings);
+            apply_card_mode_window(&handle, settings.card_mode);
 
             let item_card = MenuItemBuilder::with_id("toggle_card", "Show / Hide Player Card")
                 .build(app)?;
@@ -545,6 +698,13 @@ pub fn run() {
             let item_lock = CheckMenuItemBuilder::with_id("toggle_lock", "Lock Overlay Position")
                 .checked(settings.overlay_locked)
                 .build(app)?;
+            let item_fs_canvas =
+                CheckMenuItemBuilder::with_id("toggle_fs_canvas", "Full Monitor Canvas")
+                    .checked(settings.overlay_fullscreen_canvas)
+                    .build(app)?;
+            let item_next_mon =
+                MenuItemBuilder::with_id("next_monitor", "Move Overlay to Next Monitor")
+                    .build(app)?;
             let item_clean = CheckMenuItemBuilder::with_id("style_clean", "Style: Clean")
                 .checked(settings.overlay_style == OverlayStyle::Clean)
                 .build(app)?;
@@ -563,6 +723,8 @@ pub fn run() {
                 .separator()
                 .item(&item_overlay)
                 .item(&item_lock)
+                .item(&item_fs_canvas)
+                .item(&item_next_mon)
                 .separator()
                 .item(&item_clean)
                 .item(&item_kinetic)
@@ -575,6 +737,7 @@ pub fn run() {
             let tray_items = TrayMenuItems {
                 overlay_visible: item_overlay,
                 overlay_locked: item_lock,
+                overlay_fullscreen_canvas: item_fs_canvas,
                 style_clean: item_clean,
                 style_kinetic: item_kinetic,
                 auto_hide_fullscreen: item_fs,
@@ -662,6 +825,15 @@ pub fn run() {
                                 })
                                 .await;
                             }
+                            "toggle_fs_canvas" => {
+                                commit_settings(&app_h, &st, |s| {
+                                    s.overlay_fullscreen_canvas = !s.overlay_fullscreen_canvas;
+                                })
+                                .await;
+                            }
+                            "next_monitor" => {
+                                let _ = move_overlay_next_monitor(app_h.clone(), st).await;
+                            }
                             "style_clean" => {
                                 commit_settings(&app_h, &st, |s| {
                                     s.overlay_style = OverlayStyle::Clean;
@@ -724,6 +896,9 @@ pub fn run() {
             set_overlay_locked,
             set_overlay_style,
             set_overlay_visible,
+            set_overlay_fullscreen_canvas,
+            move_overlay_next_monitor,
+            set_card_mode,
             set_auto_hide_fullscreen,
             hide_card,
             toggle_card,

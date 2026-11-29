@@ -7,7 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowRect, IsIconic,
 };
 
-pub fn is_foreground_fullscreen(own_hwnds: &[isize]) -> bool {
+pub fn is_foreground_fullscreen(own_hwnds: &[isize], overlay_hwnd: Option<isize>) -> bool {
     unsafe {
         let hwnd: HWND = GetForegroundWindow();
         if hwnd.0.is_null() {
@@ -41,6 +41,12 @@ pub fn is_foreground_fullscreen(own_hwnds: &[isize]) -> bool {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if monitor.is_invalid() {
             return false;
+        }
+        if let Some(ov_raw) = overlay_hwnd {
+            let ov_mon = MonitorFromWindow(HWND(ov_raw as *mut _), MONITOR_DEFAULTTONEAREST);
+            if !ov_mon.is_invalid() && ov_mon != monitor {
+                return false;
+            }
         }
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,

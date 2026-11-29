@@ -1,6 +1,9 @@
 export interface AccentPalette {
   hex: string;
+  hexBright: string;
+  hexDeep: string;
   softBg: string;
+  rimBorder: string;
   glow: string;
   heroGradient: string;
 }
@@ -8,6 +11,28 @@ export interface AccentPalette {
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
+
+function srgbToLinear(channel: number): number {
+  const c = channel / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+export function relativeLuminance(r: number, g: number, b: number): number {
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+}
+
+export function contrastRatioRgb(
+  a: [number, number, number],
+  b: [number, number, number],
+): number {
+  const l1 = relativeLuminance(a[0], a[1], a[2]);
+  const l2 = relativeLuminance(b[0], b[1], b[2]);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const DARK_SURFACE: [number, number, number] = [17, 18, 20];
 
 export function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   const rn = r / 255;
@@ -68,20 +93,34 @@ function toHex(r: number, g: number, b: number): string {
 
 export function clampAccentHsl(h: number, s: number, l: number): AccentPalette {
   const hue = ((h % 1) + 1) % 1;
-  // Enforce lightness >= 62% and saturation >= 55% so accents stay legible on #111214 (WCAG AA).
-  const sat = clamp(s, 0.55, 0.85);
-  const light = clamp(l, 0.62, 0.78);
-  const [r, g, b] = hslToRgb(hue, sat, light);
-  const hex = toHex(r, g, b);
+  // Keep saturation high and start at true mid-lightness so accents stay vivid instead of pastel,
+  // nudging lightness upward only as needed to guarantee WCAG AA >= 5.0:1 against #111214.
+  const sat = clamp(s, 0.82, 0.96);
+  let light = clamp(l, 0.50, 0.58);
+  let rgb = hslToRgb(hue, sat, light);
+  while (contrastRatioRgb(rgb, DARK_SURFACE) < 5.0 && light < 0.72) {
+    light = Math.min(0.72, light + 0.02);
+    rgb = hslToRgb(hue, sat, light);
+  }
+
+  const [r, g, b] = rgb;
+  const brightRgb = hslToRgb(hue, clamp(sat, 0.80, 0.98), clamp(light + 0.14, 0.66, 0.82));
+  const deepRgb = hslToRgb(hue, clamp(sat, 0.84, 1.0), clamp(light - 0.10, 0.38, 0.52));
+
   return {
-    hex,
-    softBg: `rgba(${r}, ${g}, ${b}, 0.14)`,
-    glow: `rgba(${r}, ${g}, ${b}, 0.42)`,
-    heroGradient: `linear-gradient(180deg, rgba(243, 241, 236, 0.48) 0%, rgba(${r}, ${g}, ${b}, 0.36) 100%)`,
+    hex: toHex(r, g, b),
+    hexBright: toHex(brightRgb[0], brightRgb[1], brightRgb[2]),
+    hexDeep: toHex(deepRgb[0], deepRgb[1], deepRgb[2]),
+    softBg: `rgba(${r}, ${g}, ${b}, 0.18)`,
+    rimBorder: `rgba(${r}, ${g}, ${b}, 0.55)`,
+    glow: `rgba(${r}, ${g}, ${b}, 0.55)`,
+    // Luminous translucent-glass vertical gradient for Hero Words (inspired by ALIVE look).
+    heroGradient: `linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(${brightRgb[0]}, ${brightRgb[1]}, ${brightRgb[2]}, 0.86) 36%, rgba(${r}, ${g}, ${b}, 0.78) 72%, rgba(255, 255, 255, 0.62) 100%)`,
   };
 }
 
-export const DEFAULT_ACCENT: AccentPalette = clampAccentHsl(39 / 360, 0.75, 0.64);
+// Vivid warm amber-coral fallback when album art is missing or pure grayscale (e.g. ROXANNE).
+export const DEFAULT_ACCENT: AccentPalette = clampAccentHsl(22 / 360, 0.94, 0.56);
 
 export async function extractAccentColor(dataUrl: string | null): Promise<AccentPalette> {
   if (!dataUrl || typeof document === "undefined") {
@@ -93,15 +132,15 @@ export async function extractAccentColor(dataUrl: string | null): Promise<Accent
     img.onload = () => {
       try {
         const canvas = document.createElement("canvas");
-        canvas.width = 16;
-        canvas.height = 16;
+        canvas.width = 24;
+        canvas.height = 24;
         const ctx = canvas.getContext("2d");
         if (!ctx) {
           resolve(DEFAULT_ACCENT);
           return;
         }
-        ctx.drawImage(img, 0, 0, 16, 16);
-        const { data } = ctx.getImageData(0, 0, 16, 16);
+        ctx.drawImage(img, 0, 0, 24, 24);
+        const { data } = ctx.getImageData(0, 0, 24, 24);
 
         const bins = new Array<number>(24).fill(0);
         const binSat = new Array<number>(24).fill(0);
@@ -111,9 +150,10 @@ export async function extractAccentColor(dataUrl: string | null): Promise<Accent
         for (let i = 0; i < data.length; i += 4) {
           if (data[i + 3] < 128) continue;
           const [h, s, l] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
-          if (s < 0.22 || l < 0.08 || l > 0.94) continue;
+          if (s < 0.28 || l < 0.10 || l > 0.90) continue;
           const bin = Math.min(23, Math.floor(h * 24));
-          const weight = s * (1 - Math.abs(l - 0.5));
+          // Favor punchy saturated pixels over dull grays.
+          const weight = s * s * (1 - Math.abs(l - 0.5));
           bins[bin] += weight;
           binSat[bin] += s;
           binLight[bin] += l;
@@ -129,14 +169,14 @@ export async function extractAccentColor(dataUrl: string | null): Promise<Accent
           }
         }
 
-        if (bestBin < 0 || binCount[bestBin] === 0) {
+        if (bestBin < 0 || binCount[bestBin] < 4) {
           resolve(DEFAULT_ACCENT);
           return;
         }
 
         const avgS = binSat[bestBin] / binCount[bestBin];
         const avgL = binLight[bestBin] / binCount[bestBin];
-        resolve(clampAccentHsl((bestBin + 0.5) / 24, avgS, avgL));
+        resolve(clampAccentHsl((bestBin + 0.5) / 24, Math.max(avgS, 0.84), avgL));
       } catch {
         resolve(DEFAULT_ACCENT);
       }

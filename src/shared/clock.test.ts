@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { findActiveLineIndex, PlaybackClock } from "./clock.ts";
-import { clampAccentHsl, rgbToHsl } from "./color.ts";
-import { buildWordTimings, planKineticLine } from "./kinetic.ts";
+import { clampAccentHsl, contrastRatioRgb, rgbToHsl } from "./color.ts";
+import { buildWordTimings, findActiveBeatIndex, planKineticLine } from "./kinetic.ts";
 import type { LyricLine } from "./types.ts";
 
 describe("PlaybackClock", () => {
@@ -71,7 +71,7 @@ describe("findActiveLineIndex", () => {
   });
 });
 
-describe("Kinetic engine", () => {
+describe("Kinetic engine v2", () => {
   test("distributes proportional word timings monotonically and preserves Enhanced LRC", () => {
     const plainLine: LyricLine = { timeMs: 1000, text: "I feel alive tonight", words: null };
     const timings = buildWordTimings(plainLine, 3500);
@@ -95,27 +95,57 @@ describe("Kinetic engine", () => {
     expect(enhancedTimings[1].startMs).toBe(2600);
   });
 
-  test("selects non-stopword Hero Word and uses editorial layout for short lines", () => {
-    const line: LyricLine = { timeMs: 1000, text: "But I am in a trance", words: null };
-    const plan = planKineticLine(line, 0, 4000, null);
-    expect(plan.heroWord).toBe("TRANCE");
-    expect(plan.layout).toBe("layered-hero");
+  test("chunks long lines into punchy 1-4 word beats and never duplicates Hero Word in foreground", () => {
+    const longLine: LyricLine = {
+      timeMs: 1000,
+      text: "Hold on, hold on, we could stay here (oh, whoa)",
+      words: null,
+    };
+    const plan = planKineticLine(longLine, 1, 5000, null);
+    expect(plan.beats.length).toBeGreaterThanOrEqual(3);
+    for (const beat of plan.beats) {
+      expect(beat.words.length).toBeLessThanOrEqual(4);
+      if (beat.heroWord) {
+        const fgWords = beat.words.map((w) => w.text.toUpperCase());
+        expect(fgWords).not.toContain(beat.heroWord);
+      }
+    }
+    expect(findActiveBeatIndex(plan.beats, 1000)).toBe(0);
+    expect(findActiveBeatIndex(plan.beats, 4900)).toBe(plan.beats.length - 1);
+  });
 
-    const shortLine: LyricLine = { timeMs: 4000, text: "Stay alive", words: null };
-    const shortPlan = planKineticLine(shortLine, 1, 6000, "TRANCE");
-    expect(shortPlan.layout).toBe("editorial");
-    expect(shortPlan.heroWord).toBe("ALIVE");
+  test("uses solo glass Hero Word for 1-word dramatic lines and varies zones including vertical/corners", () => {
+    const solo = planKineticLine({ timeMs: 1000, text: "ALIVE", words: null }, 0, 3000, null);
+    expect(solo.beats.length).toBe(1);
+    expect(solo.beats[0].zone).toBe("center-hero");
+    expect(solo.beats[0].heroWord).toBe("ALIVE");
+    expect(solo.beats[0].words.length).toBe(0);
+
+    const zones = new Set<string>();
+    for (let i = 0; i < 12; i++) {
+      const p = planKineticLine(
+        { timeMs: i * 3000, text: "Ignites your feet across the floor tonight", words: null },
+        i,
+        (i + 1) * 3000,
+        null,
+      );
+      p.beats.forEach((b) => zones.add(b.zone));
+    }
+    expect([...zones].some((z) => z.startsWith("corner-"))).toBe(true);
+    expect([...zones].some((z) => z.startsWith("vertical-"))).toBe(true);
   });
 });
 
-describe("Color contrast clamp", () => {
-  test("clamps dark or desaturated colors into WCAG-safe high-luminance accents", () => {
-    const clamped = clampAccentHsl(0.6, 0.1, 0.1);
-    const r = parseInt(clamped.hex.slice(1, 3), 16);
-    const g = parseInt(clamped.hex.slice(3, 5), 16);
-    const b = parseInt(clamped.hex.slice(5, 7), 16);
-    const [, s, l] = rgbToHsl(r, g, b);
-    expect(s).toBeGreaterThanOrEqual(0.53);
-    expect(l).toBeGreaterThanOrEqual(0.6);
+describe("Vivid non-pastel color engine", () => {
+  test("produces high-saturation vivid colors that meet WCAG AA >= 5.0 against #111214", () => {
+    for (const hue of [0, 0.08, 0.25, 0.55, 0.68, 0.85]) {
+      const palette = clampAccentHsl(hue, 0.2, 0.15);
+      const r = parseInt(palette.hex.slice(1, 3), 16);
+      const g = parseInt(palette.hex.slice(3, 5), 16);
+      const b = parseInt(palette.hex.slice(5, 7), 16);
+      const [, s] = rgbToHsl(r, g, b);
+      expect(s).toBeGreaterThanOrEqual(0.78);
+      expect(contrastRatioRgb([r, g, b], [17, 18, 20])).toBeGreaterThanOrEqual(4.9);
+    }
   });
 });

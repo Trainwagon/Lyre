@@ -9,6 +9,15 @@ pub enum OverlayStyle {
     Kinetic,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CardMode {
+    #[default]
+    Full,
+    Mini,
+    Micro,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayBounds {
@@ -24,6 +33,10 @@ pub struct AppSettings {
     pub overlay_style: OverlayStyle,
     pub overlay_locked: bool,
     pub overlay_visible: bool,
+    #[serde(default)]
+    pub overlay_fullscreen_canvas: bool,
+    #[serde(default)]
+    pub card_mode: CardMode,
     pub auto_hide_fullscreen: bool,
     pub overlay_bounds: Option<OverlayBounds>,
     pub track_offsets: HashMap<String, i64>,
@@ -35,6 +48,8 @@ impl Default for AppSettings {
             overlay_style: OverlayStyle::Clean,
             overlay_locked: true,
             overlay_visible: true,
+            overlay_fullscreen_canvas: false,
+            card_mode: CardMode::Full,
             auto_hide_fullscreen: true,
             overlay_bounds: None,
             track_offsets: HashMap::new(),

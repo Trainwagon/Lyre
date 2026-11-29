@@ -1,4 +1,5 @@
 export type OverlayStyle = "clean" | "kinetic";
+export type CardMode = "full" | "mini" | "micro";
 
 export interface OverlayBounds {
   x: number;
@@ -11,6 +12,8 @@ export interface AppSettings {
   overlayStyle: OverlayStyle;
   overlayLocked: boolean;
   overlayVisible: boolean;
+  overlayFullscreenCanvas: boolean;
+  cardMode: CardMode;
   autoHideFullscreen: boolean;
   overlayBounds: OverlayBounds | null;
   trackOffsets: Record<string, number>;

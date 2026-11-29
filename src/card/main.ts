@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { findActiveLineIndex, PlaybackClock } from "../shared/clock.ts";
-import { DEFAULT_ACCENT, extractAccentColor } from "../shared/color.ts";
+import { DEFAULT_ACCENT, extractAccentColor, type AccentPalette } from "../shared/color.ts";
 import type {
   AppSettings,
+  CardMode,
   InitialState,
   LyricsPayload,
   OverlayStyle,
@@ -16,8 +17,10 @@ const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 const statusBadge = document.getElementById("status-badge") as HTMLSpanElement;
 const statusText = document.getElementById("status-text") as HTMLSpanElement;
 const sourceLabel = document.getElementById("source-label") as HTMLSpanElement;
+const btnCardMode = document.getElementById("btn-card-mode") as HTMLButtonElement;
 const btnHide = document.getElementById("btn-hide") as HTMLButtonElement;
 
+const artBox = document.getElementById("art-box") as HTMLDivElement;
 const albumArt = document.getElementById("album-art") as HTMLImageElement;
 const albumFallback = document.getElementById("album-fallback") as HTMLDivElement;
 const trackTitle = document.getElementById("track-title") as HTMLHeadingElement;
@@ -33,6 +36,12 @@ const btnNext = document.getElementById("btn-next") as HTMLButtonElement;
 const iconPlay = document.getElementById("icon-play") as unknown as SVGElement;
 const iconPause = document.getElementById("icon-pause") as unknown as SVGElement;
 
+const btnMicroPlay = document.getElementById("btn-micro-play") as HTMLButtonElement;
+const btnMicroNext = document.getElementById("btn-micro-next") as HTMLButtonElement;
+const btnMicroExpand = document.getElementById("btn-micro-expand") as HTMLButtonElement;
+const iconMicroPlay = document.getElementById("icon-micro-play") as unknown as SVGElement;
+const iconMicroPause = document.getElementById("icon-micro-pause") as unknown as SVGElement;
+
 const lyricsViewport = document.getElementById("lyrics-viewport") as HTMLElement;
 const stateEmpty = document.getElementById("state-empty") as HTMLDivElement;
 const stateLoading = document.getElementById("state-loading") as HTMLDivElement;
@@ -46,7 +55,11 @@ const lyricsList = document.getElementById("lyrics-list") as HTMLDivElement;
 const btnStyleClean = document.getElementById("btn-style-clean") as HTMLButtonElement;
 const btnStyleKinetic = document.getElementById("btn-style-kinetic") as HTMLButtonElement;
 const btnOverlayVis = document.getElementById("btn-overlay-vis") as HTMLButtonElement;
+const overlayVisLabel = document.getElementById("overlay-vis-label") as HTMLSpanElement;
+const btnOverlayCanvas = document.getElementById("btn-overlay-canvas") as HTMLButtonElement;
+const overlayCanvasLabel = document.getElementById("overlay-canvas-label") as HTMLSpanElement;
 const btnOverlayLock = document.getElementById("btn-overlay-lock") as HTMLButtonElement;
+const overlayLockLabel = document.getElementById("overlay-lock-label") as HTMLSpanElement;
 
 const btnOffsetMinus = document.getElementById("btn-offset-minus") as HTMLButtonElement;
 const btnOffsetReset = document.getElementById("btn-offset-reset") as HTMLButtonElement;
@@ -66,6 +79,8 @@ let currentSettings: AppSettings = {
   overlayStyle: "clean",
   overlayLocked: true,
   overlayVisible: true,
+  overlayFullscreenCanvas: false,
+  cardMode: "full",
   autoHideFullscreen: true,
   overlayBounds: null,
   trackOffsets: {},
@@ -90,18 +105,38 @@ function formatOffset(ms: number): string {
   return ms > 0 ? `+${ms}ms` : `${ms}ms`;
 }
 
+function setProgressVisual(currentMs: number, durationMs: number): void {
+  const pct = durationMs > 0 ? Math.min(100, Math.max(0, (currentMs / durationMs) * 100)) : 0;
+  document.documentElement.style.setProperty("--progress", `${pct.toFixed(2)}%`);
+}
+
+function applyPalette(palette: AccentPalette): void {
+  const root = document.documentElement.style;
+  root.setProperty("--accent", palette.hex);
+  root.setProperty("--accent-bright", palette.hexBright);
+  root.setProperty("--accent-deep", palette.hexDeep);
+  root.setProperty("--accent-soft", palette.softBg);
+  root.setProperty("--accent-rim", palette.rimBorder);
+  root.setProperty("--accent-glow", palette.glow);
+}
+
 async function applyTrackAccent(track: TrackInfo | null): Promise<void> {
   const token = ++accentToken;
   if (!track?.thumbnailDataUrl) {
-    document.documentElement.style.setProperty("--accent", DEFAULT_ACCENT.hex);
-    document.documentElement.style.setProperty("--accent-soft", DEFAULT_ACCENT.softBg);
+    applyPalette(DEFAULT_ACCENT);
     return;
   }
   const palette = await extractAccentColor(track.thumbnailDataUrl);
   if (token === accentToken) {
-    document.documentElement.style.setProperty("--accent", palette.hex);
-    document.documentElement.style.setProperty("--accent-soft", palette.softBg);
+    applyPalette(palette);
   }
+}
+
+function setPlayIcons(isPlaying: boolean): void {
+  iconPlay.toggleAttribute("hidden", isPlaying);
+  iconPause.toggleAttribute("hidden", !isPlaying);
+  iconMicroPlay.toggleAttribute("hidden", isPlaying);
+  iconMicroPause.toggleAttribute("hidden", !isPlaying);
 }
 
 function renderTrack(track: TrackInfo | null): void {
@@ -111,6 +146,8 @@ function renderTrack(track: TrackInfo | null): void {
   btnPrev.disabled = !hasTrack;
   btnPlayPause.disabled = !hasTrack;
   btnNext.disabled = !hasTrack;
+  btnMicroPlay.disabled = !hasTrack;
+  btnMicroNext.disabled = !hasTrack;
   btnOffsetMinus.disabled = !hasTrack;
   btnOffsetReset.disabled = !hasTrack;
   btnOffsetPlus.disabled = !hasTrack;
@@ -125,11 +162,11 @@ function renderTrack(track: TrackInfo | null): void {
     timeCurrent.textContent = "0:00";
     timeTotal.textContent = "0:00";
     seekBar.value = "0";
+    setProgressVisual(0, 0);
     btnOffsetReset.textContent = "0ms";
     statusBadge.classList.remove("is-playing");
     statusText.textContent = "Idle";
-    iconPlay.toggleAttribute("hidden", false);
-    iconPause.toggleAttribute("hidden", true);
+    setPlayIcons(false);
   } else {
     trackTitle.textContent = track.title;
     trackArtist.textContent = track.artist || "Unknown artist";
@@ -154,8 +191,24 @@ function renderTrack(track: TrackInfo | null): void {
   void applyTrackAccent(track);
 }
 
+function nextCardMode(mode: CardMode): CardMode {
+  if (mode === "full") return "mini";
+  if (mode === "mini") return "micro";
+  return "full";
+}
+
 function renderSettings(settings: AppSettings): void {
   currentSettings = settings;
+  document.body.dataset.cardMode = settings.cardMode;
+
+  const modeTip =
+    settings.cardMode === "full"
+      ? "Switch to Mini Player"
+      : settings.cardMode === "mini"
+        ? "Switch to Micro Bar"
+        : "Expand to Full Card";
+  btnCardMode.title = modeTip;
+  btnCardMode.setAttribute("aria-label", modeTip);
 
   const isClean = settings.overlayStyle === "clean";
   btnStyleClean.classList.toggle("is-active", isClean);
@@ -165,11 +218,15 @@ function renderSettings(settings: AppSettings): void {
 
   btnOverlayVis.classList.toggle("is-active", settings.overlayVisible);
   btnOverlayVis.setAttribute("aria-pressed", String(settings.overlayVisible));
-  btnOverlayVis.textContent = settings.overlayVisible ? "Overlay On" : "Overlay Off";
+  overlayVisLabel.textContent = settings.overlayVisible ? "On" : "Off";
+
+  btnOverlayCanvas.classList.toggle("is-active", settings.overlayFullscreenCanvas);
+  btnOverlayCanvas.setAttribute("aria-pressed", String(settings.overlayFullscreenCanvas));
+  overlayCanvasLabel.textContent = settings.overlayFullscreenCanvas ? "Full" : "Box";
 
   btnOverlayLock.classList.toggle("is-active", settings.overlayLocked);
   btnOverlayLock.setAttribute("aria-pressed", String(settings.overlayLocked));
-  btnOverlayLock.textContent = settings.overlayLocked ? "Locked" : "Unlocked";
+  overlayLockLabel.textContent = settings.overlayLocked ? "Locked" : "Unlocked";
 
   if (currentTrack) {
     const offset = settings.trackOffsets[currentTrack.trackKey] ?? 0;
@@ -241,14 +298,12 @@ function renderPlaybackStatus(pb: PlaybackSync | null): void {
   if (!pb) {
     statusBadge.classList.remove("is-playing");
     statusText.textContent = currentTrack ? "Paused" : "Idle";
-    iconPlay.toggleAttribute("hidden", false);
-    iconPause.toggleAttribute("hidden", true);
+    setPlayIcons(false);
     return;
   }
   statusBadge.classList.toggle("is-playing", pb.isPlaying);
   statusText.textContent = pb.isPlaying ? "Playing" : "Paused";
-  iconPlay.toggleAttribute("hidden", pb.isPlaying);
-  iconPause.toggleAttribute("hidden", !pb.isPlaying);
+  setPlayIcons(pb.isPlaying);
   btnOffsetReset.textContent = formatOffset(pb.offsetMs);
 }
 
@@ -259,6 +314,7 @@ function updatePlaybackFrame(perfNow: number): void {
   if (!userScrubbing) {
     timeCurrent.textContent = formatMs(rawMs);
     seekBar.value = String(Math.round(rawMs));
+    setProgressVisual(rawMs, clock.getDurationMs());
   }
 
   if (currentLyrics.status === "synced" && lineButtons.length > 0) {
@@ -270,7 +326,7 @@ function updatePlaybackFrame(perfNow: number): void {
       if (nextIdx >= 0 && lineButtons[nextIdx]) {
         const el = lineButtons[nextIdx];
         el.classList.add("is-active");
-        if (perfNow > manualScrollUntil) {
+        if (perfNow > manualScrollUntil && currentSettings.cardMode === "full") {
           el.scrollIntoView({ block: "center", behavior: "smooth" });
         }
       }
@@ -312,7 +368,9 @@ lyricsViewport.addEventListener("pointerdown", markManualScroll, { passive: true
 
 seekBar.addEventListener("input", () => {
   userScrubbing = true;
-  timeCurrent.textContent = formatMs(Number(seekBar.value));
+  const val = Number(seekBar.value);
+  timeCurrent.textContent = formatMs(val);
+  setProgressVisual(val, clock.getDurationMs());
 });
 
 seekBar.addEventListener("change", () => {
@@ -320,6 +378,22 @@ seekBar.addEventListener("change", () => {
   userScrubbing = false;
   if (inTauri) {
     void invoke("media_seek", { positionMs: Math.max(0, Math.round(targetMs)) });
+  }
+});
+
+function setCardMode(mode: CardMode): void {
+  if (!inTauri) {
+    renderSettings({ ...currentSettings, cardMode: mode });
+    return;
+  }
+  void invoke("set_card_mode", { mode });
+}
+
+btnCardMode.addEventListener("click", () => setCardMode(nextCardMode(currentSettings.cardMode)));
+btnMicroExpand.addEventListener("click", () => setCardMode("full"));
+artBox.addEventListener("dblclick", () => {
+  if (currentSettings.cardMode !== "full") {
+    setCardMode("full");
   }
 });
 
@@ -332,7 +406,13 @@ btnPrev.addEventListener("click", () => {
 btnPlayPause.addEventListener("click", () => {
   if (inTauri) void invoke("media_play_pause");
 });
+btnMicroPlay.addEventListener("click", () => {
+  if (inTauri) void invoke("media_play_pause");
+});
 btnNext.addEventListener("click", () => {
+  if (inTauri) void invoke("media_next");
+});
+btnMicroNext.addEventListener("click", () => {
   if (inTauri) void invoke("media_next");
 });
 btnRetry.addEventListener("click", () => {
@@ -359,6 +439,15 @@ btnOverlayVis.addEventListener("click", () => {
   void invoke("set_overlay_visible", { visible: next });
 });
 
+btnOverlayCanvas.addEventListener("click", () => {
+  const next = !currentSettings.overlayFullscreenCanvas;
+  if (!inTauri) {
+    renderSettings({ ...currentSettings, overlayFullscreenCanvas: next });
+    return;
+  }
+  void invoke("set_overlay_fullscreen_canvas", { enabled: next });
+});
+
 btnOverlayLock.addEventListener("click", () => {
   const next = !currentSettings.overlayLocked;
   if (!inTauri) {
@@ -379,6 +468,8 @@ btnOffsetPlus.addEventListener("click", () => {
 });
 
 async function init(): Promise<void> {
+  applyPalette(DEFAULT_ACCENT);
+
   if (!inTauri) {
     renderSettings(currentSettings);
     renderTrack(null);

@@ -18,6 +18,8 @@ export interface AppSettings {
   cardPinned: boolean;
   autoHideFullscreen: boolean;
   overlayBounds: OverlayBounds | null;
+  cleanBounds?: OverlayBounds | null;
+  kineticBounds?: OverlayBounds | null;
   trackOffsets: Record<string, number>;
 }
 
@@ -51,6 +53,7 @@ export interface LyricWord {
 
 export interface LyricLine {
   timeMs: number;
+  endMs?: number | null;
   text: string;
   words: LyricWord[] | null;
 }

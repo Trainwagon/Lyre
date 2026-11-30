@@ -95,24 +95,41 @@ export function tokenizeLineText(text: string): string[] {
   return out;
 }
 
+const INSTRUMENTAL_CUE_RE = /^[\s.…♪♫♬♩🎵🎶\-–—~*•]+$/u;
+
+export function isInstrumentalCue(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length === 0 || INSTRUMENTAL_CUE_RE.test(trimmed);
+}
+
 export function computeLineDisplayEndMs(
   line: LyricLine,
   nextLineStartMs: number | null,
 ): number {
+  if (typeof line.endMs === "number" && line.endMs > line.timeMs) {
+    if (nextLineStartMs !== null) {
+      if (nextLineStartMs - line.endMs <= 3500) {
+        return Math.max(line.timeMs + 450, nextLineStartMs);
+      }
+      return Math.min(nextLineStartMs, line.endMs + 500);
+    }
+    return line.endMs + 800;
+  }
+
   let naturalEnd: number;
   if (line.words && line.words.length > 0) {
     const lastWordMs = line.words[line.words.length - 1].timeMs;
     naturalEnd = Math.max(line.timeMs + 4000, lastWordMs + 2200);
   } else {
     const vUnits = visualCharUnits(line.text.trim());
-    const holdMs = Math.min(8000, Math.max(4200, 2200 + Math.round(vUnits * 110)));
+    const holdMs = Math.min(10000, Math.max(4200, 2200 + Math.round(vUnits * 110)));
     naturalEnd = line.timeMs + holdMs;
   }
 
   if (nextLineStartMs !== null) {
     const gap = nextLineStartMs - line.timeMs;
-    // Keep lyrics cleanly on screen across normal vocal gaps (up to 8.5s); only auto-clear on true instrumental breaks.
-    if (gap <= 8500) {
+    // Keep plain-.lrc lines visible across slow vocal gaps (up to 15s); clear only on long instrumentals.
+    if (gap <= 15000) {
       return Math.max(line.timeMs + 450, nextLineStartMs);
     }
     return Math.min(nextLineStartMs, naturalEnd);

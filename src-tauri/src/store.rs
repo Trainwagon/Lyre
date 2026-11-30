@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const LYRICS_CACHE_VERSION: u32 = 2;
+pub const LYRICS_CACHE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +166,7 @@ mod tests {
             status: LyricsStatus::Synced,
             lines: vec![LyricLine {
                 time_ms: 12500,
+                end_ms: None,
                 text: "I found a love for me".to_string(),
                 words: None,
             }],

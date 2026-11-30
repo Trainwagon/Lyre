@@ -5,6 +5,7 @@ import { DEFAULT_ACCENT, extractAccentColor, type AccentPalette } from "../share
 import {
   computeLineDisplayEndMs,
   findActiveBeatIndex,
+  isInstrumentalCue,
   planKineticLine,
   visualCharUnits,
   type KineticBeat,
@@ -140,7 +141,7 @@ function renderActiveLine(idx: number, nowMs: number): boolean {
   const line = idx >= 0 ? lines[idx] : null;
   const nextLine = idx >= 0 && idx + 1 < lines.length ? lines[idx + 1] : null;
 
-  if (!line || !line.text.trim()) {
+  if (!line || isInstrumentalCue(line.text)) {
     clearViews();
     unlockPreview.hidden = currentSettings.overlayLocked;
     return false;
@@ -164,7 +165,7 @@ function renderActiveLine(idx: number, nowMs: number): boolean {
       void cleanCurrent.offsetWidth;
       cleanCurrent.style.animation = "";
       cleanCurrent.textContent = line.text;
-      cleanNext.textContent = nextLine?.text.trim() ? nextLine.text : "";
+      cleanNext.textContent = nextLine && !isInstrumentalCue(nextLine.text) ? nextLine.text : "";
     }
     return true;
   }

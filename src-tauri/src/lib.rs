@@ -1,8 +1,11 @@
 mod fullscreen;
+mod hotkeys;
 mod lrclib;
 mod models;
 mod smtc;
 mod store;
+
+use hotkeys::HotkeyAction;
 
 use models::{
     AppSettings, CardMode, InitialState, LyricsPayload, LyricsStatus, OverlayBounds, OverlayStyle,
@@ -108,20 +111,44 @@ fn apply_card_always_on_top(app: &AppHandle<Wry>, mode: CardMode, card_pinned: b
     }
 }
 
+fn get_style_bounds(settings: &AppSettings, style: OverlayStyle) -> Option<OverlayBounds> {
+    match style {
+        OverlayStyle::Clean => settings.clean_bounds.or(settings.overlay_bounds),
+        OverlayStyle::Kinetic => settings.kinetic_bounds.or(settings.overlay_bounds),
+    }
+}
+
+fn set_style_bounds(settings: &mut AppSettings, style: OverlayStyle, bounds: OverlayBounds) {
+    match style {
+        OverlayStyle::Clean => settings.clean_bounds = Some(bounds),
+        OverlayStyle::Kinetic => settings.kinetic_bounds = Some(bounds),
+    }
+    settings.overlay_bounds = Some(bounds);
+}
+
+fn capture_window_bounds(overlay: &tauri::WebviewWindow<Wry>) -> Option<OverlayBounds> {
+    let (Ok(pos), Ok(size)) = (overlay.outer_position(), overlay.outer_size()) else {
+        return None;
+    };
+    Some(OverlayBounds {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+    })
+}
+
 fn apply_overlay_geometry(
     overlay: &tauri::WebviewWindow<Wry>,
     settings: &mut AppSettings,
+    prev_style: OverlayStyle,
     was_fullscreen_canvas: bool,
 ) {
+    let style_changed = settings.overlay_style != prev_style;
     if settings.overlay_fullscreen_canvas {
         if !was_fullscreen_canvas {
-            if let (Ok(pos), Ok(size)) = (overlay.outer_position(), overlay.outer_size()) {
-                settings.overlay_bounds = Some(OverlayBounds {
-                    x: pos.x,
-                    y: pos.y,
-                    width: size.width,
-                    height: size.height,
-                });
+            if let Some(bounds) = capture_window_bounds(overlay) {
+                set_style_bounds(settings, prev_style, bounds);
             }
         }
         if let Ok(Some(mon)) = overlay
@@ -131,8 +158,13 @@ fn apply_overlay_geometry(
             let _ = overlay.set_position(*mon.position());
             let _ = overlay.set_size(*mon.size());
         }
-    } else if was_fullscreen_canvas {
-        if let Some(bounds) = settings.overlay_bounds {
+    } else if was_fullscreen_canvas || style_changed {
+        if style_changed && !was_fullscreen_canvas {
+            if let Some(bounds) = capture_window_bounds(overlay) {
+                set_style_bounds(settings, prev_style, bounds);
+            }
+        }
+        if let Some(bounds) = get_style_bounds(settings, settings.overlay_style) {
             let _ = overlay.set_size(PhysicalSize::new(bounds.width.max(320), bounds.height.max(120)));
             let _ = overlay.set_position(PhysicalPosition::new(bounds.x, bounds.y));
         } else if let Ok(Some(mon)) = overlay
@@ -149,13 +181,8 @@ fn apply_overlay_geometry(
             let _ = overlay.set_position(PhysicalPosition::new(x, y));
         }
     } else if settings.overlay_locked {
-        if let (Ok(pos), Ok(size)) = (overlay.outer_position(), overlay.outer_size()) {
-            settings.overlay_bounds = Some(OverlayBounds {
-                x: pos.x,
-                y: pos.y,
-                width: size.width,
-                height: size.height,
-            });
+        if let Some(bounds) = capture_window_bounds(overlay) {
+            set_style_bounds(settings, settings.overlay_style, bounds);
         }
     }
 }
@@ -163,12 +190,13 @@ fn apply_overlay_geometry(
 fn apply_overlay_window_state(
     app: &AppHandle<Wry>,
     settings: &mut AppSettings,
+    prev_style: OverlayStyle,
     was_fullscreen_canvas: bool,
     auto_hidden_by_fullscreen: bool,
 ) {
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.set_ignore_cursor_events(settings.overlay_locked);
-        apply_overlay_geometry(&overlay, settings, was_fullscreen_canvas);
+        apply_overlay_geometry(&overlay, settings, prev_style, was_fullscreen_canvas);
 
         let should_show = settings.overlay_visible && !auto_hidden_by_fullscreen;
         if should_show {
@@ -182,12 +210,19 @@ fn apply_overlay_window_state(
 async fn commit_settings(app: &AppHandle<Wry>, state: &AppState, mutator: impl FnOnce(&mut AppSettings)) {
     let settings_snapshot = {
         let mut guard = state.inner.lock().await;
+        let prev_style = guard.settings.overlay_style;
         let prev_fs_canvas = guard.settings.overlay_fullscreen_canvas;
         let prev_card_mode = guard.settings.card_mode;
         let prev_card_pinned = guard.settings.card_pinned;
         mutator(&mut guard.settings);
         let auto_hidden = guard.auto_hidden_by_fullscreen;
-        apply_overlay_window_state(app, &mut guard.settings, prev_fs_canvas, auto_hidden);
+        apply_overlay_window_state(
+            app,
+            &mut guard.settings,
+            prev_style,
+            prev_fs_canvas,
+            auto_hidden,
+        );
         if guard.settings.card_mode != prev_card_mode {
             apply_card_mode_window(app, guard.settings.card_mode, guard.settings.card_pinned);
         } else if guard.settings.card_pinned != prev_card_pinned {
@@ -294,16 +329,11 @@ async fn set_offset(
     Ok(())
 }
 
-#[tauri::command]
-async fn adjust_offset(
-    delta_ms: i64,
-    app: AppHandle<Wry>,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+async fn apply_offset_delta(app: &AppHandle<Wry>, state: &AppState, delta_ms: i64) {
     let (settings_snap, playback_snap) = {
         let mut guard = state.inner.lock().await;
         let Some(track_key) = guard.track.as_ref().map(|t| t.track_key.clone()) else {
-            return Ok(());
+            return;
         };
         let next = store::get_track_offset(&guard.settings, &track_key)
             .saturating_add(delta_ms)
@@ -319,6 +349,15 @@ async fn adjust_offset(
     if let Some(pb) = playback_snap {
         let _ = app.emit("playback-sync", &pb);
     }
+}
+
+#[tauri::command]
+async fn adjust_offset(
+    delta_ms: i64,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    apply_offset_delta(&app, &state, delta_ms).await;
     Ok(())
 }
 
@@ -458,12 +497,17 @@ async fn move_overlay_next_monitor(
             let x = m_pos.x + ((m_size.width as i32 - win_size.width as i32) / 2);
             let y = m_pos.y + ((m_size.height as i32 * 72) / 100) - (win_size.height as i32 / 2);
             let _ = overlay.set_position(PhysicalPosition::new(x, y));
-            guard.settings.overlay_bounds = Some(OverlayBounds {
-                x,
-                y,
-                width: win_size.width,
-                height: win_size.height,
-            });
+            let style = guard.settings.overlay_style;
+            set_style_bounds(
+                &mut guard.settings,
+                style,
+                OverlayBounds {
+                    x,
+                    y,
+                    width: win_size.width,
+                    height: win_size.height,
+                },
+            );
         }
         let _ = store::save_settings(&guard.data_dir, &guard.settings);
         guard.settings.clone()
@@ -535,7 +579,7 @@ fn position_overlay_on_startup(app: &AppHandle<Wry>, settings: &AppSettings) {
             let _ = overlay.set_position(*mon.position());
             let _ = overlay.set_size(*mon.size());
         }
-    } else if let Some(bounds) = settings.overlay_bounds {
+    } else if let Some(bounds) = get_style_bounds(settings, settings.overlay_style) {
         let _ = overlay.set_size(PhysicalSize::new(bounds.width.max(320), bounds.height.max(120)));
         let _ = overlay.set_position(PhysicalPosition::new(bounds.x, bounds.y));
     } else if let Ok(Some(monitor)) = overlay.primary_monitor() {
@@ -761,12 +805,14 @@ pub fn run() {
 
             let item_card = MenuItemBuilder::with_id("toggle_card", "Show / Hide Player Card")
                 .build(app)?;
-            let item_overlay = CheckMenuItemBuilder::with_id("toggle_overlay", "Show Screen Lyrics")
-                .checked(settings.overlay_visible)
-                .build(app)?;
-            let item_lock = CheckMenuItemBuilder::with_id("toggle_lock", "Lock Overlay Position")
-                .checked(settings.overlay_locked)
-                .build(app)?;
+            let item_overlay =
+                CheckMenuItemBuilder::with_id("toggle_overlay", "Show Screen Lyrics (Ctrl+Alt+H)")
+                    .checked(settings.overlay_visible)
+                    .build(app)?;
+            let item_lock =
+                CheckMenuItemBuilder::with_id("toggle_lock", "Lock Overlay Position (Ctrl+Alt+L)")
+                    .checked(settings.overlay_locked)
+                    .build(app)?;
             let item_fs_canvas =
                 CheckMenuItemBuilder::with_id("toggle_fs_canvas", "Full Monitor Canvas")
                     .checked(settings.overlay_fullscreen_canvas)
@@ -777,13 +823,18 @@ pub fn run() {
             let item_clean = CheckMenuItemBuilder::with_id("style_clean", "Style: Clean")
                 .checked(settings.overlay_style == OverlayStyle::Clean)
                 .build(app)?;
-            let item_kinetic =
-                CheckMenuItemBuilder::with_id("style_kinetic", "Style: Kinetic Aesthetic")
-                    .checked(settings.overlay_style == OverlayStyle::Kinetic)
-                    .build(app)?;
+            let item_kinetic = CheckMenuItemBuilder::with_id(
+                "style_kinetic",
+                "Style: Kinetic Aesthetic (Ctrl+Alt+K)",
+            )
+            .checked(settings.overlay_style == OverlayStyle::Kinetic)
+            .build(app)?;
             let item_fs =
                 CheckMenuItemBuilder::with_id("toggle_fullscreen", "Auto-Hide in Fullscreen")
                     .checked(settings.auto_hide_fullscreen)
+                    .build(app)?;
+            let item_lrc_dir =
+                MenuItemBuilder::with_id("open_lyrics_dir", "Open Local Lyrics Folder")
                     .build(app)?;
             let item_quit = MenuItemBuilder::with_id("quit", "Quit Lyre").build(app)?;
 
@@ -799,6 +850,7 @@ pub fn run() {
                 .item(&item_kinetic)
                 .separator()
                 .item(&item_fs)
+                .item(&item_lrc_dir)
                 .separator()
                 .item(&item_quit)
                 .build()?;
@@ -921,6 +973,17 @@ pub fn run() {
                                 })
                                 .await;
                             }
+                            "open_lyrics_dir" => {
+                                let dir = {
+                                    let guard = st.inner.lock().await;
+                                    lrclib::local_lyrics_dir(&guard.data_dir)
+                                };
+                                let _ = std::fs::create_dir_all(&dir);
+                                #[cfg(target_os = "windows")]
+                                {
+                                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                                }
+                            }
                             _ => {}
                         }
                     });
@@ -941,7 +1004,44 @@ pub fn run() {
             eprintln!("[lyre] ready (tray_ok={tray_ok}, card_visible={card_vis:?})");
 
             spawn_smtc_consumer(handle.clone(), shared.clone(), ev_rx);
-            spawn_fullscreen_watcher(handle, shared);
+            spawn_fullscreen_watcher(handle.clone(), shared);
+
+            let (hk_tx, mut hk_rx) = tokio::sync::mpsc::unbounded_channel();
+            hotkeys::spawn_global_hotkeys(hk_tx);
+            tauri::async_runtime::spawn(async move {
+                while let Some(action) = hk_rx.recv().await {
+                    let st = handle.state::<AppState>();
+                    match action {
+                        HotkeyAction::ToggleOverlayVisible => {
+                            commit_settings(&handle, &st, |s| {
+                                s.overlay_visible = !s.overlay_visible;
+                            })
+                            .await;
+                        }
+                        HotkeyAction::ToggleOverlayLocked => {
+                            commit_settings(&handle, &st, |s| {
+                                s.overlay_locked = !s.overlay_locked;
+                            })
+                            .await;
+                        }
+                        HotkeyAction::ToggleOverlayStyle => {
+                            commit_settings(&handle, &st, |s| {
+                                s.overlay_style = match s.overlay_style {
+                                    OverlayStyle::Clean => OverlayStyle::Kinetic,
+                                    OverlayStyle::Kinetic => OverlayStyle::Clean,
+                                };
+                            })
+                            .await;
+                        }
+                        HotkeyAction::OffsetMinus100 => {
+                            apply_offset_delta(&handle, &st, -100).await;
+                        }
+                        HotkeyAction::OffsetPlus100 => {
+                            apply_offset_delta(&handle, &st, 100).await;
+                        }
+                    }
+                }
+            });
 
             Ok(())
         })

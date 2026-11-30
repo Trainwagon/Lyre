@@ -50,6 +50,10 @@ pub struct AppSettings {
     pub card_pinned: bool,
     pub auto_hide_fullscreen: bool,
     pub overlay_bounds: Option<OverlayBounds>,
+    #[serde(default)]
+    pub clean_bounds: Option<OverlayBounds>,
+    #[serde(default)]
+    pub kinetic_bounds: Option<OverlayBounds>,
     pub track_offsets: HashMap<String, i64>,
 }
 
@@ -64,6 +68,8 @@ impl Default for AppSettings {
             card_pinned: false,
             auto_hide_fullscreen: true,
             overlay_bounds: None,
+            clean_bounds: None,
+            kinetic_bounds: None,
             track_offsets: HashMap::new(),
         }
     }
@@ -107,6 +113,8 @@ pub struct LyricWord {
 #[serde(rename_all = "camelCase")]
 pub struct LyricLine {
     pub time_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ms: Option<u64>,
     pub text: String,
     pub words: Option<Vec<LyricWord>>,
 }

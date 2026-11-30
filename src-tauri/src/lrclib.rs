@@ -2,9 +2,13 @@ use crate::models::{LyricLine, LyricWord, LyricsPayload, LyricsStatus, TrackInfo
 use crate::store::{read_cached_lyrics, write_cached_lyrics, CachedLyrics, LYRICS_CACHE_VERSION};
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const LRCLIB_BASE: &str = "https://lrclib.net/api";
+// ponytail: single live public LyricsPlus mirror; if it goes down, 4s timeout falls back cleanly to LRCLIB.
+const LYRICSPLUS_BASE: &str = "https://lyricsplus.binimum.org";
 const USER_AGENT: &str = "Lyre/0.1.0 (desktop synced lyrics)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,6 +296,7 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
         for time_ms in timestamps {
             lines.push(LyricLine {
                 time_ms,
+                end_ms: None,
                 text: text.clone(),
                 words: words.clone(),
             });
@@ -502,12 +507,313 @@ async fn search_records(
     Ok(resp.json::<Vec<LrcLibRecord>>().await.unwrap_or_default())
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LyricsPlusMetadata {
+    title: Option<String>,
+    artist: Option<String>,
+    total_duration: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LyricsPlusSyllable {
+    time: u64,
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LyricsPlusLine {
+    time: u64,
+    #[serde(default)]
+    duration: u64,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    syllabus: Vec<LyricsPlusSyllable>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LyricsPlusResponse {
+    #[serde(rename = "type")]
+    sync_type: Option<String>,
+    metadata: Option<LyricsPlusMetadata>,
+    #[serde(default)]
+    lyrics: Vec<LyricsPlusLine>,
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3000..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF
+    )
+}
+
+fn merge_syllabus_to_words(syllabus: &[LyricsPlusSyllable]) -> Option<Vec<LyricWord>> {
+    if syllabus.is_empty() {
+        return None;
+    }
+
+    let mut words = Vec::new();
+    let mut buf = String::new();
+    let mut buf_start: Option<u64> = None;
+    let mut buf_is_cjk = false;
+
+    let flush = |words: &mut Vec<LyricWord>,
+                 buf: &mut String,
+                 buf_start: &mut Option<u64>,
+                 buf_is_cjk: &mut bool| {
+        let trimmed = buf.trim();
+        if !trimmed.is_empty() {
+            if let Some(start) = *buf_start {
+                words.push(LyricWord {
+                    time_ms: start,
+                    text: trimmed.to_string(),
+                });
+            }
+        }
+        buf.clear();
+        *buf_start = None;
+        *buf_is_cjk = false;
+    };
+
+    for item in syllabus {
+        let raw = item.text.as_str();
+        if raw.trim().is_empty() {
+            flush(&mut words, &mut buf, &mut buf_start, &mut buf_is_cjk);
+            continue;
+        }
+        let item_has_cjk = raw.chars().any(is_cjk_char);
+        let starts_ws = raw.chars().next().is_some_and(char::is_whitespace);
+        let ends_ws = raw.chars().last().is_some_and(char::is_whitespace);
+
+        if starts_ws || (buf_start.is_some() && buf_is_cjk != item_has_cjk) {
+            flush(&mut words, &mut buf, &mut buf_start, &mut buf_is_cjk);
+        }
+
+        if buf_start.is_none() {
+            buf_start = Some(item.time);
+            buf_is_cjk = item_has_cjk;
+        }
+        buf.push_str(raw.trim());
+
+        if ends_ws {
+            flush(&mut words, &mut buf, &mut buf_start, &mut buf_is_cjk);
+        } else if buf_is_cjk {
+            let ends_punct = buf
+                .chars()
+                .last()
+                .is_some_and(|c| matches!(c, '、' | '。' | '！' | '？' | '…' | ',' | '.' | '!' | '?'));
+            if ends_punct || buf.chars().count() >= 4 {
+                flush(&mut words, &mut buf, &mut buf_start, &mut buf_is_cjk);
+            }
+        }
+    }
+    flush(&mut words, &mut buf, &mut buf_start, &mut buf_is_cjk);
+
+    if words.is_empty() {
+        None
+    } else {
+        Some(words)
+    }
+}
+
+fn parse_lyricsplus_response(
+    resp: &LyricsPlusResponse,
+    target: &QueryCandidate,
+    duration_sec: Option<f64>,
+) -> Option<(Vec<LyricLine>, bool)> {
+    if resp.lyrics.is_empty() {
+        return None;
+    }
+
+    if let Some(meta) = resp.metadata.as_ref() {
+        if let Some(meta_title) = meta.title.as_deref().filter(|s| !s.trim().is_empty()) {
+            let (_, title_ok) = text_match_score(meta_title, &target.title);
+            if !title_ok {
+                return None;
+            }
+        }
+        if !target.artist.is_empty() {
+            if let Some(meta_artist) = meta.artist.as_deref().filter(|s| !s.trim().is_empty()) {
+                let (_, artist_ok) = text_match_score(meta_artist, &target.artist);
+                if !artist_ok {
+                    return None;
+                }
+            }
+        }
+        if let (Some(total_dur), Some(target_dur)) = (meta.total_duration.as_deref(), duration_sec) {
+            if let Some(ms) = parse_timestamp_body(total_dur) {
+                let dur_s = ms as f64 / 1000.0;
+                if dur_s > 0.0 && target_dur > 0.0 && (dur_s - target_dur).abs() > 15.0 {
+                    return None;
+                }
+            }
+        }
+    }
+
+    let is_word_type = resp
+        .sync_type
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("word"));
+
+    let mut lines = Vec::with_capacity(resp.lyrics.len());
+    let mut any_words = false;
+    for item in &resp.lyrics {
+        let text = item.text.trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let words = if is_word_type || !item.syllabus.is_empty() {
+            merge_syllabus_to_words(&item.syllabus)
+        } else {
+            None
+        };
+        if words.is_some() {
+            any_words = true;
+        }
+        let end_ms = (item.duration > 0).then(|| item.time.saturating_add(item.duration));
+        lines.push(LyricLine {
+            time_ms: item.time,
+            end_ms,
+            text,
+            words,
+        });
+    }
+
+    if lines.is_empty() {
+        return None;
+    }
+    lines.sort_by_key(|l| l.time_ms);
+    Some((lines, any_words))
+}
+
+async fn fetch_lyricsplus(
+    client: &reqwest::Client,
+    cand: &QueryCandidate,
+    duration_sec: Option<f64>,
+    duration_rounded: Option<u64>,
+) -> Option<(Vec<LyricLine>, bool)> {
+    if cand.artist.is_empty() || cand.title.is_empty() {
+        return None;
+    }
+    let mut params: Vec<(&str, String)> = vec![
+        ("title", cand.title.clone()),
+        ("artist", cand.artist.clone()),
+        ("source", "apple,musixmatch-word".to_string()),
+    ];
+    if !cand.album.is_empty() {
+        params.push(("album", cand.album.clone()));
+    }
+    if let Some(dur) = duration_rounded.filter(|&d| d > 0) {
+        params.push(("duration", dur.to_string()));
+    }
+
+    let resp = client
+        .get(format!("{LYRICSPLUS_BASE}/v2/lyrics/get"))
+        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .timeout(Duration::from_secs(4))
+        .query(&params)
+        .send()
+        .await
+        .ok()?;
+
+    if !resp.status().is_success() {
+        return None;
+    }
+    let parsed = resp.json::<LyricsPlusResponse>().await.ok()?;
+    parse_lyricsplus_response(&parsed, cand, duration_sec)
+}
+
+pub fn local_lyrics_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("lyrics")
+}
+
+fn load_local_lrc(
+    data_dir: &Path,
+    track_key: &str,
+    candidates: &[QueryCandidate],
+) -> Option<LyricsPayload> {
+    let dir = local_lyrics_dir(data_dir);
+    let entries = fs::read_dir(&dir).ok()?;
+
+    let mut best_path: Option<(f64, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lrc"))
+        {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+
+        for cand in candidates {
+            let (title_score, title_ok) = text_match_score(stem, &cand.title);
+            if !title_ok {
+                continue;
+            }
+            let artist_score = if !cand.artist.is_empty() {
+                let (a_score, a_ok) = text_match_score(stem, &cand.artist);
+                if a_ok { a_score } else { 0.0 }
+            } else {
+                0.0
+            };
+            // Require either artist match or near-exact title-only filename match.
+            if !cand.artist.is_empty() && artist_score == 0.0 && title_score < 0.9 {
+                continue;
+            }
+            let total = title_score * 50.0 + artist_score * 50.0;
+            if best_path.as_ref().is_none_or(|(best, _)| total > *best) {
+                best_path = Some((total, path.clone()));
+            }
+        }
+    }
+
+    let (_, path) = best_path?;
+    let raw = fs::read_to_string(path).ok()?;
+    let lines = parse_lrc(&raw);
+    if !lines.is_empty() {
+        return Some(LyricsPayload {
+            track_key: track_key.to_string(),
+            status: LyricsStatus::Synced,
+            lines,
+            plain_lyrics: None,
+            error_message: None,
+        });
+    }
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() {
+        return Some(LyricsPayload {
+            track_key: track_key.to_string(),
+            status: LyricsStatus::Plain,
+            lines: Vec::new(),
+            plain_lyrics: Some(trimmed.to_string()),
+            error_message: None,
+        });
+    }
+    None
+}
+
 pub async fn fetch_lyrics(
     client: &reqwest::Client,
     data_dir: &Path,
     track: &TrackInfo,
     bypass_cache: bool,
 ) -> LyricsPayload {
+    let candidates = clean_metadata(&track.title, &track.artist, &track.album);
+
+    // Local .lrc files in %APPDATA%/Lyre/lyrics/ always take priority over network cache.
+    if let Some(local) = load_local_lrc(data_dir, &track.track_key, &candidates) {
+        return local;
+    }
+
     if !bypass_cache {
         if let Some(cached) = read_cached_lyrics(data_dir, &track.track_key) {
             return cached.into_payload();
@@ -516,7 +822,27 @@ pub async fn fetch_lyrics(
 
     let duration_sec = (track.duration_ms > 0).then(|| track.duration_ms as f64 / 1000.0);
     let duration_rounded = duration_sec.map(|d| d.round() as u64);
-    let candidates = clean_metadata(&track.title, &track.artist, &track.album);
+
+    // 1. Try LyricsPlus (Apple Music / Musixmatch word-synced) first for CapCut-grade word timing.
+    let mut lyricsplus_line_fallback: Option<CachedLyrics> = None;
+    if let Some(primary) = candidates.iter().find(|c| !c.artist.is_empty() && !c.title.is_empty()) {
+        if let Some((lines, has_words)) =
+            fetch_lyricsplus(client, primary, duration_sec, duration_rounded).await
+        {
+            let cached = CachedLyrics {
+                version: LYRICS_CACHE_VERSION,
+                track_key: track.track_key.clone(),
+                status: LyricsStatus::Synced,
+                lines,
+                plain_lyrics: None,
+            };
+            if has_words {
+                let _ = write_cached_lyrics(data_dir, &cached);
+                return cached.into_payload();
+            }
+            lyricsplus_line_fallback = Some(cached);
+        }
+    }
 
     let mut best_plain: Option<CachedLyrics> = None;
     let mut last_net_error: Option<String> = None;
@@ -591,6 +917,11 @@ pub async fn fetch_lyrics(
                 last_net_error = Some(err.to_string());
             }
         }
+    }
+
+    if let Some(lp) = lyricsplus_line_fallback {
+        let _ = write_cached_lyrics(data_dir, &lp);
+        return lp.into_payload();
     }
 
     if let Some(plain) = best_plain {
@@ -762,5 +1093,75 @@ mod tests {
         let lrc_later = "[offset:-250]\n[00:05.00]Delayed\n";
         let delayed = parse_lrc(lrc_later);
         assert_eq!(delayed[0].time_ms, 5_250);
+    }
+
+    #[test]
+    fn parses_lyricsplus_word_syllabus_and_merges_subwords() {
+        let json = r#"{
+            "type": "Word",
+            "metadata": { "title": "Ginkgo", "artist": "Panchiko", "totalDuration": "2:37.454" },
+            "lyrics": [{
+                "time": 55836,
+                "duration": 10892,
+                "text": "More than I ever could, my love",
+                "syllabus": [
+                    {"time": 55836, "text": "More "},
+                    {"time": 59056, "text": "than "},
+                    {"time": 59432, "text": "I "},
+                    {"time": 59795, "text": "ev"},
+                    {"time": 61755, "text": "er "},
+                    {"time": 63675, "text": "could, "},
+                    {"time": 64675, "text": "my "},
+                    {"time": 65642, "text": "love"}
+                ]
+            }]
+        }"#;
+        let resp: LyricsPlusResponse = serde_json::from_str(json).unwrap();
+        let target = QueryCandidate {
+            artist: "Panchiko".into(),
+            title: "Ginkgo".into(),
+            album: String::new(),
+        };
+        let (lines, has_words) = parse_lyricsplus_response(&resp, &target, Some(157.0)).unwrap();
+        assert!(has_words);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].end_ms, Some(55_836 + 10_892));
+        let words = lines[0].words.as_ref().unwrap();
+        assert_eq!(words.len(), 7);
+        assert_eq!(words[0].text, "More");
+        assert_eq!(words[0].time_ms, 55_836);
+        assert_eq!(words[3].text, "ever");
+        assert_eq!(words[3].time_ms, 59_795);
+
+        let wrong_target = QueryCandidate {
+            artist: "Other Artist".into(),
+            title: "Ginkgo".into(),
+            album: String::new(),
+        };
+        assert!(parse_lyricsplus_response(&resp, &wrong_target, Some(157.0)).is_none());
+    }
+
+    #[test]
+    fn loads_matching_local_lrc_file() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("lyre_local_lrc_{nanos}"));
+        let lrc_dir = local_lyrics_dir(&dir);
+        fs::create_dir_all(&lrc_dir).unwrap();
+        fs::write(
+            lrc_dir.join("Panchiko - Ginkgo.lrc"),
+            "[00:55.83]<00:55.83>More <00:59.05>than\n",
+        )
+        .unwrap();
+
+        let cands = clean_metadata("Ginkgo", "Panchiko", "");
+        let payload = load_local_lrc(&dir, "panchiko|ginkgo|157", &cands).unwrap();
+        assert_eq!(payload.status, LyricsStatus::Synced);
+        assert_eq!(payload.lines.len(), 1);
+        assert_eq!(payload.lines[0].words.as_ref().unwrap().len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

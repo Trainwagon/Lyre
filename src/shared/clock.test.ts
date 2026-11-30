@@ -5,6 +5,7 @@ import {
   buildWordTimings,
   computeLineDisplayEndMs,
   findActiveBeatIndex,
+  isInstrumentalCue,
   planKineticLine,
   tokenizeLineText,
   visualCharUnits,
@@ -179,6 +180,26 @@ describe("Kinetic engine v2", () => {
     const displayEnd = computeLineDisplayEndMs(slowLine, 40_000);
     expect(displayEnd).toBeLessThan(28_000);
     expect(displayEnd).toBeGreaterThanOrEqual(24_200);
+
+    // Slow 11.1s vocal line on plain .lrc must stay visible (not disappear at 8.5s).
+    const ginkgoPlain: LyricLine = {
+      timeMs: 55_550,
+      text: "More than I ever could my love",
+      words: null,
+    };
+    expect(computeLineDisplayEndMs(ginkgoPlain, 66_680)).toBe(66_680);
+
+    // Exact endMs from word-synced provider clears right after vocal ends before a long instrumental.
+    const ginkgoBeforeBreak: LyricLine = {
+      timeMs: 71_183,
+      endMs: 74_666,
+      text: "Don't know where you've been",
+      words: null,
+    };
+    expect(computeLineDisplayEndMs(ginkgoBeforeBreak, 91_215)).toBe(75_166);
+    expect(isInstrumentalCue("...")).toBe(true);
+    expect(isInstrumentalCue("♪")).toBe(true);
+    expect(isInstrumentalCue("More")).toBe(false);
   });
 
   test("chunks space-less Japanese CJK lines and scales CJK visual width to prevent cropping", () => {

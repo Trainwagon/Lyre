@@ -69,6 +69,7 @@ const overlayLockLabel = document.getElementById("overlay-lock-label") as HTMLSp
 const btnOffsetMinus = document.getElementById("btn-offset-minus") as HTMLButtonElement;
 const btnOffsetReset = document.getElementById("btn-offset-reset") as HTMLButtonElement;
 const btnOffsetPlus = document.getElementById("btn-offset-plus") as HTMLButtonElement;
+const syncModeBadge = document.getElementById("sync-mode-badge") as HTMLSpanElement;
 
 const clock = new PlaybackClock();
 
@@ -256,6 +257,7 @@ function renderLyrics(payload: LyricsPayload): void {
   stateError.hidden = true;
   plainLyrics.hidden = true;
   lyricsList.hidden = true;
+  syncModeBadge.hidden = true;
 
   if (!currentTrack || payload.status === "idle") {
     stateEmpty.hidden = false;
@@ -268,6 +270,12 @@ function renderLyrics(payload: LyricsPayload): void {
   }
 
   if (payload.status === "synced" && payload.lines.length > 0) {
+    const hasWordSync = payload.lines.some((l) => l.words && l.words.length > 0);
+    syncModeBadge.textContent = hasWordSync ? "Word" : "Line";
+    syncModeBadge.classList.toggle("is-word", hasWordSync);
+    syncModeBadge.title = hasWordSync ? "Word-by-word synced lyrics" : "Line-synced lyrics";
+    syncModeBadge.hidden = false;
+
     lyricsList.hidden = false;
     const frag = document.createDocumentFragment();
     lineButtons = payload.lines.map((line) => {

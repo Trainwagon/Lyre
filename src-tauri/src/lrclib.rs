@@ -57,6 +57,9 @@ fn is_noise_bracket(inner: &str) -> bool {
         "radio edit",
         "live",
     ];
+    if lower.starts_with("with ") {
+        return true;
+    }
     KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
@@ -983,6 +986,16 @@ mod tests {
         let cands = clean_metadata("Blinding Lights (Audio)", "The Weeknd - Topic", "");
         assert_eq!(cands[0].artist, "The Weeknd");
         assert_eq!(cands[0].title, "Blinding Lights");
+
+        let with_collab = clean_metadata(
+            "Disillusioned (with serpentwithfeet)",
+            "Daniel Caesar",
+            "",
+        );
+        assert_eq!(with_collab[0].title, "Disillusioned");
+
+        let keep_mid_with = clean_metadata("Song (Stay with Me)", "Artist", "");
+        assert_eq!(keep_mid_with[0].title, "Song (Stay with Me)");
     }
 
     #[test]

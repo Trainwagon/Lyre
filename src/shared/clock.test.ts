@@ -122,6 +122,8 @@ describe("Kinetic engine v2", () => {
     };
     const plan = planKineticLine(longLine, 1, 5000, null);
     expect(plan.beats.length).toBeGreaterThanOrEqual(3);
+    const beatZones = new Set(plan.beats.map((b) => b.zone));
+    expect(beatZones.size).toBe(1);
     for (const beat of plan.beats) {
       expect(beat.words.length).toBeLessThanOrEqual(4);
       if (beat.heroWord) {

@@ -230,7 +230,7 @@ body.is-full-canvas .clean-view {
 }
 
 body.is-full-canvas .kinetic-view[data-zone^="corner-"] {
-  padding: 11vh 9vw;
+  padding: 18vh 16vw;
 }
 
 .kinetic-view[data-zone="vertical-left"] {
@@ -245,6 +245,14 @@ body.is-full-canvas .kinetic-view[data-zone^="corner-"] {
   justify-content: center;
   text-align: right;
   padding-right: 7vw;
+}
+
+body.is-full-canvas .kinetic-view[data-zone="vertical-left"] {
+  padding-left: 16vw;
+}
+
+body.is-full-canvas .kinetic-view[data-zone="vertical-right"] {
+  padding-right: 16vw;
 }
 
 .kinetic-view[data-zone="vertical-center"] {
@@ -413,7 +421,7 @@ body.is-full-canvas .kinetic-view[data-zone^="corner-"] .kinetic-phrase {
 @keyframes hero-slam {
   from {
     opacity: 0;
-    transform: scale(1.08);
+    transform: scale(1.02);
   }
   to {
     opacity: 1;
@@ -424,11 +432,11 @@ body.is-full-canvas .kinetic-view[data-zone^="corner-"] .kinetic-phrase {
 @keyframes word-snap {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(1.09);
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 

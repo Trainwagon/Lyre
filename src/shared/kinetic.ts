@@ -235,8 +235,8 @@ function pickChunkZone(seed: number, wordCount: number): KineticZone {
     return singleZones[Math.abs(seed) % singleZones.length];
   }
   const zone = DYNAMIC_ZONES[Math.abs(seed) % DYNAMIC_ZONES.length];
-  // Vertical stacks look sharpest with 2 to 3 words.
-  if (zone.startsWith("vertical-") && wordCount > 3) {
+  // Vertical stacks look sharpest with 2 to 4 words.
+  if (zone.startsWith("vertical-") && wordCount > 4) {
     return "center-accent";
   }
   return zone;
@@ -287,18 +287,18 @@ export function planKineticLine(
 
       if (tailWords.length >= 2 && leadWords.length > 0) {
         const preChunks = splitIntoChunks(leadWords);
-        preChunks.forEach((chunk, ci) => {
+        // Keep all lead-in beats anchored cleanly in center-accent before the Hero Word reveals in the same spot.
+        preChunks.forEach((chunk) => {
           const accentI = pickHeroIndex(chunk, null);
-          const zone = pickChunkZone(lineIndex * 5 + ci, chunk.length);
           beats.push({
             startMs: chunk[0].startMs,
             endMs: chunk[chunk.length - 1].endMs,
-            zone: zone === "center-hero" ? "corner-tl" : zone,
+            zone: "center-accent",
             heroWord: null,
             words: chunk.map((w, wi) => ({
               ...w,
               isHero: false,
-              isAccent: zone === "center-accent" && wi === accentI,
+              isAccent: wi === accentI,
             })),
           });
         });
@@ -319,21 +319,25 @@ export function planKineticLine(
     }
   }
 
-  // Standard kinetic choreography: slice line into 1-3 word snappy beats distributed across screen zones.
+  // Anti-motion-sickness choreography: anchor the entire lyric line to ONE zone so eyes never
+  // whip across the monitor mid-sentence; transition zones smoothly only between consecutive lines.
   const chunks = splitIntoChunks(timed);
+  const maxChunkLen = Math.max(...chunks.map((c) => c.length));
+  const rawLineZone = pickChunkZone(lineIndex, maxChunkLen);
+  const lineZone: KineticZone = rawLineZone === "center-hero" ? "center-accent" : rawLineZone;
+
   const beats: KineticBeat[] = chunks.map((chunk, ci) => {
-    const seed = lineIndex * 7 + ci * 3;
     const chunkHeroIdx = pickHeroIndex(chunk, prevHeroWord);
     const chunkHeroClean = chunkHeroIdx >= 0 ? stripPunctuation(chunk[chunkHeroIdx].text) : "";
     const chunkHero = chunkHeroClean ? chunkHeroClean.toUpperCase() : null;
 
-    // Make the final dramatic 1-word chunk (or hero-containing 1-word chunk) a solo glass Hero Word.
+    // Make a solo final 1-word beat a centered glass Hero Word (otherwise keep it in lineZone).
     if (chunk.length === 1 && chunkHero) {
-      const soloHero = ci === chunks.length - 1 || Math.abs(seed) % 2 === 0;
+      const soloHero = ci === chunks.length - 1 && chunks.length <= 2;
       return {
         startMs: chunk[0].startMs,
         endMs: chunk[0].endMs,
-        zone: soloHero ? "center-hero" : pickChunkZone(seed + 1, 1),
+        zone: soloHero ? "center-hero" : lineZone,
         heroWord: soloHero ? chunkHero : null,
         words: soloHero
           ? []
@@ -341,17 +345,16 @@ export function planKineticLine(
       };
     }
 
-    const zone = pickChunkZone(seed, chunk.length);
     const accentIdx = chunkHeroIdx >= 0 ? chunkHeroIdx : chunk.length - 1;
     return {
       startMs: chunk[0].startMs,
       endMs: chunk[chunk.length - 1].endMs,
-      zone: zone === "center-hero" ? "center-accent" : zone,
+      zone: lineZone,
       heroWord: null,
       words: chunk.map((w, wi) => ({
         ...w,
         isHero: false,
-        isAccent: (zone === "center-accent" || zone.startsWith("vertical-")) && wi === accentIdx,
+        isAccent: (lineZone === "center-accent" || lineZone.startsWith("vertical-")) && wi === accentIdx,
       })),
     };
   });

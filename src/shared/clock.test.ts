@@ -1,7 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { findActiveLineIndex, PlaybackClock } from "./clock.ts";
 import { clampAccentHsl, contrastRatioRgb, rgbToHsl } from "./color.ts";
-import { buildWordTimings, computeLineDisplayEndMs, findActiveBeatIndex, planKineticLine } from "./kinetic.ts";
+import {
+  buildWordTimings,
+  computeLineDisplayEndMs,
+  findActiveBeatIndex,
+  planKineticLine,
+  tokenizeLineText,
+  visualCharUnits,
+} from "./kinetic.ts";
 import type { LyricLine } from "./types.ts";
 
 describe("PlaybackClock", () => {
@@ -147,29 +154,43 @@ describe("Kinetic engine v2", () => {
     expect([...zones].some((z) => z.startsWith("vertical-"))).toBe(true);
   });
 
-  test("caps fast repeated-word pacing and auto-clears during long instrumental breaks", () => {
+  test("keeps slow vocal gaps visible, paces repeated short words, and auto-clears long instrumentals", () => {
     const fastRepeated: LyricLine = {
       timeMs: 10_000,
       text: "On and on and on and on and on",
       words: null,
     };
-    // Even if next line is 4.8s away, fast repeated words must reveal quickly (< 2.6s) instead of trailing behind.
+    // Repeated short words should not trail past ~2.8s even on a 4.8s gap.
     const timings = buildWordTimings(fastRepeated, 14_800);
     const lastWordStart = timings[timings.length - 1].startMs;
-    expect(lastWordStart - fastRepeated.timeMs).toBeLessThan(2600);
+    expect(lastWordStart - fastRepeated.timeMs).toBeLessThan(2800);
 
-    // Long 20s instrumental gap after a 4-word line must auto-hide well before the next line.
-    const beforeSolo: LyricLine = {
+    // Normal 6s slow ballad gap must NOT disappear early.
+    const slowLine: LyricLine = {
       timeMs: 20_000,
       text: "Fade into the night",
       words: null,
     };
-    const displayEnd = computeLineDisplayEndMs(beforeSolo, 40_000);
-    expect(displayEnd).toBeLessThan(26_000);
-    expect(displayEnd).toBeGreaterThanOrEqual(22_400);
+    expect(computeLineDisplayEndMs(slowLine, 26_000)).toBe(26_000);
 
-    // Normal close line (3s gap) stays cleanly visible right up to the next line without flickering.
-    expect(computeLineDisplayEndMs(beforeSolo, 23_000)).toBe(23_000);
+    // True 20s instrumental break auto-clears cleanly after natural hold.
+    const displayEnd = computeLineDisplayEndMs(slowLine, 40_000);
+    expect(displayEnd).toBeLessThan(28_000);
+    expect(displayEnd).toBeGreaterThanOrEqual(24_200);
+  });
+
+  test("chunks space-less Japanese CJK lines and scales CJK visual width to prevent cropping", () => {
+    const jpLine: LyricLine = {
+      timeMs: 1000,
+      text: "これで良かったんだと思えるように",
+      words: null,
+    };
+    const tokens = tokenizeLineText(jpLine.text);
+    expect(tokens.length).toBeGreaterThanOrEqual(3);
+    expect(visualCharUnits("これで良かった")).toBeGreaterThan(10);
+    const plan = planKineticLine(jpLine, 0, 6000, null);
+    expect(plan.beats.length).toBeGreaterThanOrEqual(1);
+    expect(computeLineDisplayEndMs(jpLine, 6000)).toBe(6000);
   });
 });
 

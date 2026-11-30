@@ -53,6 +53,48 @@ function endsClause(word: string): boolean {
   return /[,;:.!?)\]]$/.test(word);
 }
 
+const CJK_CHAR_RE = /[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
+
+export function visualCharUnits(text: string): number {
+  let units = 0;
+  for (const ch of text) {
+    units += CJK_CHAR_RE.test(ch) ? 1.9 : 1.0;
+  }
+  return units;
+}
+
+function splitLongCjkToken(token: string): string[] {
+  const chars = [...token];
+  const cjkCount = chars.filter((c) => CJK_CHAR_RE.test(c)).length;
+  if (cjkCount < 7) return [token];
+
+  const out: string[] = [];
+  // First break on CJK clause punctuation while keeping punctuation attached.
+  const segments = token.split(/(?<=[、。！？…])/).filter(Boolean);
+  for (const seg of segments) {
+    const segChars = [...seg];
+    if (segChars.length <= 6) {
+      out.push(seg);
+      continue;
+    }
+    const chunkCount = Math.ceil(segChars.length / 4.5);
+    const step = Math.ceil(segChars.length / chunkCount);
+    for (let i = 0; i < segChars.length; i += step) {
+      out.push(segChars.slice(i, i + step).join(""));
+    }
+  }
+  return out;
+}
+
+export function tokenizeLineText(text: string): string[] {
+  const raw = text.trim().split(/[\s\u3000]+/).filter(Boolean);
+  const out: string[] = [];
+  for (const tok of raw) {
+    out.push(...splitLongCjkToken(tok));
+  }
+  return out;
+}
+
 export function computeLineDisplayEndMs(
   line: LyricLine,
   nextLineStartMs: number | null,
@@ -60,18 +102,19 @@ export function computeLineDisplayEndMs(
   let naturalEnd: number;
   if (line.words && line.words.length > 0) {
     const lastWordMs = line.words[line.words.length - 1].timeMs;
-    naturalEnd = Math.max(line.timeMs + 2200, lastWordMs + 1600);
+    naturalEnd = Math.max(line.timeMs + 4000, lastWordMs + 2200);
   } else {
-    const tokens = line.text.trim().split(/\s+/).filter(Boolean);
-    const holdMs = Math.min(6000, Math.max(2400, 1400 + tokens.length * 360));
+    const vUnits = visualCharUnits(line.text.trim());
+    const holdMs = Math.min(8000, Math.max(4200, 2200 + Math.round(vUnits * 110)));
     naturalEnd = line.timeMs + holdMs;
   }
 
   if (nextLineStartMs !== null) {
-    if (nextLineStartMs <= naturalEnd + 1400) {
+    const gap = nextLineStartMs - line.timeMs;
+    // Keep lyrics cleanly on screen across normal vocal gaps (up to 8.5s); only auto-clear on true instrumental breaks.
+    if (gap <= 8500) {
       return Math.max(line.timeMs + 450, nextLineStartMs);
     }
-    // Long gap before next lyric indicates an instrumental break; clear after natural hold.
     return Math.min(nextLineStartMs, naturalEnd);
   }
 
@@ -93,22 +136,28 @@ export function buildWordTimings(
     });
   }
 
-  const tokens = line.text.trim().split(/\s+/).filter(Boolean);
+  const tokens = tokenizeLineText(line.text);
   if (tokens.length === 0) return [];
 
-  const totalSpan = Math.max(320, windowEnd - line.timeMs);
+  const totalSpan = Math.max(360, windowEnd - line.timeMs);
+  const revealWindow = Math.min(totalSpan, 4600);
   const totalChars = tokens.reduce((acc, t) => acc + stripPunctuation(t).length, 0);
-  // Cap vocal delivery span so fast/repeated lines finish with the singer instead of trailing behind.
-  const estimatedSpeechMs = Math.min(3000, 260 + tokens.length * 195 + totalChars * 22);
-  const activeSpan = Math.max(260, Math.min(Math.round(totalSpan * 0.74), estimatedSpeechMs));
-  const weights = tokens.map((t) => stripPunctuation(t).length + 2);
+  const avgWordLen = totalChars / tokens.length;
+  // Only compress pacing for rapid repeated short-word lines (e.g. "on and on and on...");
+  // normal lines distribute naturally across 86% of their true span so words never jump early.
+  const isRapidShortWords = tokens.length >= 6 && avgWordLen <= 3.5;
+  const activeSpan = isRapidShortWords
+    ? Math.max(300, Math.min(Math.round(revealWindow * 0.82), tokens.length * 310))
+    : Math.max(300, Math.round(revealWindow * 0.86));
+
+  const weights = tokens.map((t) => visualCharUnits(stripPunctuation(t)) + 2);
   const totalWeight = weights.reduce((acc, w) => acc + w, 0);
 
   let cursor = line.timeMs;
   return tokens.map((text, idx) => {
     const slice = Math.round((weights[idx] / totalWeight) * activeSpan);
     const startMs = cursor;
-    const endMs = idx === tokens.length - 1 ? windowEnd : Math.max(startMs + 65, cursor + slice);
+    const endMs = idx === tokens.length - 1 ? windowEnd : Math.max(startMs + 70, cursor + slice);
     cursor = endMs;
     return { text, startMs, endMs };
   });

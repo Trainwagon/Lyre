@@ -6,6 +6,7 @@ import {
   computeLineDisplayEndMs,
   findActiveBeatIndex,
   planKineticLine,
+  visualCharUnits,
   type KineticBeat,
   type KineticPlan,
 } from "../shared/kinetic.ts";
@@ -109,7 +110,10 @@ function mountBeat(beat: KineticBeat): void {
 
   if (beat.heroWord) {
     kineticHero.hidden = false;
-    kineticHero.style.setProperty("--hero-chars", String(Math.max(3, beat.heroWord.length)));
+    kineticHero.style.setProperty(
+      "--hero-chars",
+      String(Math.max(3, Math.ceil(visualCharUnits(beat.heroWord)))),
+    );
     kineticHero.style.animation = "none";
     void kineticHero.offsetWidth;
     kineticHero.style.animation = "";

@@ -8,8 +8,8 @@ mod store;
 use hotkeys::HotkeyAction;
 
 use models::{
-    AppSettings, CardMode, InitialState, LyricsPayload, LyricsStatus, OverlayBounds, OverlayStyle,
-    PlaybackSync, TrackInfo,
+    AccentSource, AppSettings, CardMode, InitialState, LyricsPayload, LyricsStatus, OverlayBounds,
+    OverlayStyle, PlaybackSync, TrackInfo,
 };
 use smtc::{should_snap_anchor, spawn_smtc_watcher, MediaCommand, SmtcEvent, SmtcSignal};
 use std::path::PathBuf;
@@ -54,8 +54,32 @@ struct RuntimeState {
     anchor: Option<PlaybackAnchor>,
     fetch_generation: u64,
     auto_hidden_by_fullscreen: bool,
+    desktop_accent_hex: Option<String>,
     data_dir: PathBuf,
     http: reqwest::Client,
+}
+
+#[cfg(target_os = "windows")]
+fn read_desktop_accent_hex() -> Option<String> {
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
+
+    let mut color: u32 = 0;
+    let mut opaque = BOOL(0);
+    unsafe {
+        if DwmGetColorizationColor(&mut color, &mut opaque).is_ok() {
+            let r = (color >> 16) & 0xFF;
+            let g = (color >> 8) & 0xFF;
+            let b = color & 0xFF;
+            return Some(format!("#{r:02X}{g:02X}{b:02X}"));
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_desktop_accent_hex() -> Option<String> {
+    None
 }
 
 #[derive(Clone)]
@@ -65,6 +89,8 @@ struct TrayMenuItems {
     overlay_fullscreen_canvas: CheckMenuItem<Wry>,
     style_clean: CheckMenuItem<Wry>,
     style_kinetic: CheckMenuItem<Wry>,
+    color_album: CheckMenuItem<Wry>,
+    color_desktop: CheckMenuItem<Wry>,
     auto_hide_fullscreen: CheckMenuItem<Wry>,
 }
 
@@ -87,6 +113,12 @@ fn sync_tray_checkmarks(items: &TrayMenuItems, settings: &AppSettings) {
     let _ = items
         .style_kinetic
         .set_checked(settings.overlay_style == OverlayStyle::Kinetic);
+    let _ = items
+        .color_album
+        .set_checked(settings.accent_source == AccentSource::Album);
+    let _ = items
+        .color_desktop
+        .set_checked(settings.accent_source == AccentSource::Desktop);
     let _ = items
         .auto_hide_fullscreen
         .set_checked(settings.auto_hide_fullscreen);
@@ -258,6 +290,7 @@ async fn get_initial_state(state: State<'_, AppState>) -> Result<InitialState, S
         playback,
         lyrics: guard.lyrics.clone(),
         settings: guard.settings.clone(),
+        desktop_accent_hex: guard.desktop_accent_hex.clone(),
     })
 }
 
@@ -436,6 +469,16 @@ async fn set_overlay_style(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     commit_settings(&app, &state, |s| s.overlay_style = style).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_accent_source(
+    source: AccentSource,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    commit_settings(&app, &state, |s| s.accent_source = source).await;
     Ok(())
 }
 
@@ -771,17 +814,28 @@ fn spawn_fullscreen_watcher(app: AppHandle<Wry>, shared: Arc<Mutex<RuntimeState>
             }
 
             let is_fs = fullscreen::is_foreground_fullscreen(&own_hwnds, overlay_hwnd);
-            let mut guard = shared.lock().await;
-            let want_hidden = guard.settings.auto_hide_fullscreen && is_fs;
-            if want_hidden != guard.auto_hidden_by_fullscreen {
-                guard.auto_hidden_by_fullscreen = want_hidden;
-                if let Some(overlay) = app.get_webview_window("overlay") {
-                    if guard.settings.overlay_visible && !want_hidden {
-                        let _ = overlay.show();
-                    } else {
-                        let _ = overlay.hide();
+            let live_accent = read_desktop_accent_hex();
+            let mut emit_accent: Option<Option<String>> = None;
+            {
+                let mut guard = shared.lock().await;
+                let want_hidden = guard.settings.auto_hide_fullscreen && is_fs;
+                if want_hidden != guard.auto_hidden_by_fullscreen {
+                    guard.auto_hidden_by_fullscreen = want_hidden;
+                    if let Some(overlay) = app.get_webview_window("overlay") {
+                        if guard.settings.overlay_visible && !want_hidden {
+                            let _ = overlay.show();
+                        } else {
+                            let _ = overlay.hide();
+                        }
                     }
                 }
+                if live_accent != guard.desktop_accent_hex {
+                    guard.desktop_accent_hex = live_accent.clone();
+                    emit_accent = Some(live_accent);
+                }
+            }
+            if let Some(hex) = emit_accent {
+                let _ = app.emit("desktop-accent-changed", &hex);
             }
         }
     });
@@ -829,6 +883,14 @@ pub fn run() {
             )
             .checked(settings.overlay_style == OverlayStyle::Kinetic)
             .build(app)?;
+            let item_color_album =
+                CheckMenuItemBuilder::with_id("color_album", "Color: Album Art")
+                    .checked(settings.accent_source == AccentSource::Album)
+                    .build(app)?;
+            let item_color_desktop =
+                CheckMenuItemBuilder::with_id("color_desktop", "Color: Desktop Theme")
+                    .checked(settings.accent_source == AccentSource::Desktop)
+                    .build(app)?;
             let item_fs =
                 CheckMenuItemBuilder::with_id("toggle_fullscreen", "Auto-Hide in Fullscreen")
                     .checked(settings.auto_hide_fullscreen)
@@ -849,6 +911,9 @@ pub fn run() {
                 .item(&item_clean)
                 .item(&item_kinetic)
                 .separator()
+                .item(&item_color_album)
+                .item(&item_color_desktop)
+                .separator()
                 .item(&item_fs)
                 .item(&item_lrc_dir)
                 .separator()
@@ -861,6 +926,8 @@ pub fn run() {
                 overlay_fullscreen_canvas: item_fs_canvas,
                 style_clean: item_clean,
                 style_kinetic: item_kinetic,
+                color_album: item_color_album,
+                color_desktop: item_color_desktop,
                 auto_hide_fullscreen: item_fs,
             };
 
@@ -880,6 +947,7 @@ pub fn run() {
                 anchor: None,
                 fetch_generation: 0,
                 auto_hidden_by_fullscreen: false,
+                desktop_accent_hex: read_desktop_accent_hex(),
                 data_dir,
                 http,
             }));
@@ -964,6 +1032,18 @@ pub fn run() {
                             "style_kinetic" => {
                                 commit_settings(&app_h, &st, |s| {
                                     s.overlay_style = OverlayStyle::Kinetic;
+                                })
+                                .await;
+                            }
+                            "color_album" => {
+                                commit_settings(&app_h, &st, |s| {
+                                    s.accent_source = AccentSource::Album;
+                                })
+                                .await;
+                            }
+                            "color_desktop" => {
+                                commit_settings(&app_h, &st, |s| {
+                                    s.accent_source = AccentSource::Desktop;
                                 })
                                 .await;
                             }
@@ -1067,6 +1147,7 @@ pub fn run() {
             retry_lyrics,
             set_overlay_locked,
             set_overlay_style,
+            set_accent_source,
             set_overlay_visible,
             set_overlay_fullscreen_canvas,
             move_overlay_next_monitor,

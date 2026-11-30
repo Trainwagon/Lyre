@@ -1,8 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { findActiveLineIndex, PlaybackClock } from "../shared/clock.ts";
-import { DEFAULT_ACCENT, extractAccentColor, type AccentPalette } from "../shared/color.ts";
+import {
+  DEFAULT_ACCENT,
+  extractAccentColor,
+  paletteFromHex,
+  type AccentPalette,
+} from "../shared/color.ts";
 import type {
+  AccentSource,
   AppSettings,
   CardMode,
   InitialState,
@@ -17,6 +23,7 @@ const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 const statusBadge = document.getElementById("status-badge") as HTMLSpanElement;
 const statusText = document.getElementById("status-text") as HTMLSpanElement;
 const sourceLabel = document.getElementById("source-label") as HTMLSpanElement;
+const btnAccentSource = document.getElementById("btn-accent-source") as HTMLButtonElement;
 const btnPin = document.getElementById("btn-pin") as HTMLButtonElement;
 const btnNextMonitor = document.getElementById("btn-next-monitor") as HTMLButtonElement;
 const btnCardMode = document.getElementById("btn-card-mode") as HTMLButtonElement;
@@ -83,6 +90,7 @@ let currentLyrics: LyricsPayload = {
 };
 let currentSettings: AppSettings = {
   overlayStyle: "clean",
+  accentSource: "album",
   overlayLocked: true,
   overlayVisible: true,
   overlayFullscreenCanvas: false,
@@ -92,6 +100,8 @@ let currentSettings: AppSettings = {
   overlayBounds: null,
   trackOffsets: {},
 };
+
+let desktopAccentHex: string | null = null;
 
 let lineButtons: HTMLButtonElement[] = [];
 let activeLineIdx = -1;
@@ -129,6 +139,10 @@ function applyPalette(palette: AccentPalette): void {
 
 async function applyTrackAccent(track: TrackInfo | null): Promise<void> {
   const token = ++accentToken;
+  if (currentSettings.accentSource === "desktop") {
+    applyPalette(paletteFromHex(desktopAccentHex));
+    return;
+  }
   if (!track?.thumbnailDataUrl) {
     applyPalette(DEFAULT_ACCENT);
     return;
@@ -205,8 +219,19 @@ function nextCardMode(mode: CardMode): CardMode {
 }
 
 function renderSettings(settings: AppSettings): void {
+  const prevAccentSource = currentSettings.accentSource ?? "album";
   currentSettings = settings;
   document.body.dataset.cardMode = settings.cardMode;
+
+  const isDesktopColor = settings.accentSource === "desktop";
+  btnAccentSource.classList.toggle("is-active", isDesktopColor);
+  btnAccentSource.setAttribute("aria-pressed", String(isDesktopColor));
+  btnAccentSource.title = isDesktopColor
+    ? "Color: Desktop Theme (click for Album Art)"
+    : "Color: Album Art (click for Desktop Theme)";
+  if ((settings.accentSource ?? "album") !== prevAccentSource) {
+    void applyTrackAccent(currentTrack);
+  }
 
   const modeTip =
     settings.cardMode === "full"
@@ -500,6 +525,15 @@ function selectStyle(style: OverlayStyle): void {
   void invoke("set_overlay_style", { style });
 }
 
+btnAccentSource.addEventListener("click", () => {
+  const next: AccentSource = currentSettings.accentSource === "desktop" ? "album" : "desktop";
+  if (!inTauri) {
+    renderSettings({ ...currentSettings, accentSource: next });
+    return;
+  }
+  void invoke("set_accent_source", { source: next });
+});
+
 btnStyleClean.addEventListener("click", () => selectStyle("clean"));
 btnStyleKinetic.addEventListener("click", () => selectStyle("kinetic"));
 
@@ -551,6 +585,7 @@ async function init(): Promise<void> {
   }
 
   const initial = await invoke<InitialState>("get_initial_state");
+  desktopAccentHex = initial.desktopAccentHex ?? null;
   renderSettings(initial.settings);
   renderTrack(initial.track);
   clock.sync(initial.playback);
@@ -558,6 +593,13 @@ async function init(): Promise<void> {
   renderLyrics(initial.lyrics);
   updatePlaybackFrame(performance.now());
   ensureLoop();
+
+  await listen<string | null>("desktop-accent-changed", (event) => {
+    desktopAccentHex = event.payload;
+    if (currentSettings.accentSource === "desktop") {
+      void applyTrackAccent(currentTrack);
+    }
+  });
 
   await listen<TrackInfo | null>("track-changed", (event) => {
     renderTrack(event.payload);

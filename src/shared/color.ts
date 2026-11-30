@@ -122,6 +122,19 @@ export function clampAccentHsl(h: number, s: number, l: number): AccentPalette {
 // Vivid warm amber-coral fallback when album art is missing or pure grayscale (e.g. ROXANNE).
 export const DEFAULT_ACCENT: AccentPalette = clampAccentHsl(22 / 360, 0.94, 0.56);
 
+export function paletteFromHex(hex: string | null | undefined): AccentPalette {
+  if (!hex) return DEFAULT_ACCENT;
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return DEFAULT_ACCENT;
+  const num = parseInt(m[1], 16);
+  const r = (num >> 16) & 0xff;
+  const g = (num >> 8) & 0xff;
+  const b = num & 0xff;
+  const [h, s, l] = rgbToHsl(r, g, b);
+  if (s < 0.08) return DEFAULT_ACCENT;
+  return clampAccentHsl(h, Math.max(s, 0.84), l);
+}
+
 export async function extractAccentColor(dataUrl: string | null): Promise<AccentPalette> {
   if (!dataUrl || typeof document === "undefined") {
     return DEFAULT_ACCENT;

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { findActiveLineIndex, PlaybackClock } from "./clock.ts";
-import { clampAccentHsl, contrastRatioRgb, rgbToHsl } from "./color.ts";
+import { clampAccentHsl, contrastRatioRgb, paletteFromHex, rgbToHsl } from "./color.ts";
 import {
   buildWordTimings,
   computeLineDisplayEndMs,
@@ -228,5 +228,10 @@ describe("Vivid non-pastel color engine", () => {
       expect(s).toBeGreaterThanOrEqual(0.78);
       expect(contrastRatioRgb([r, g, b], [17, 18, 20])).toBeGreaterThanOrEqual(4.9);
     }
+    const winBlue = paletteFromHex("#0078D4");
+    const r = parseInt(winBlue.hex.slice(1, 3), 16);
+    const g = parseInt(winBlue.hex.slice(3, 5), 16);
+    const b = parseInt(winBlue.hex.slice(5, 7), 16);
+    expect(contrastRatioRgb([r, g, b], [17, 18, 20])).toBeGreaterThanOrEqual(4.9);
   });
 });

@@ -36,10 +36,20 @@ pub enum RepeatMode {
     List,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AccentSource {
+    #[default]
+    Album,
+    Desktop,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub overlay_style: OverlayStyle,
+    #[serde(default)]
+    pub accent_source: AccentSource,
     pub overlay_locked: bool,
     pub overlay_visible: bool,
     #[serde(default)]
@@ -61,6 +71,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             overlay_style: OverlayStyle::Clean,
+            accent_source: AccentSource::Album,
             overlay_locked: true,
             overlay_visible: true,
             overlay_fullscreen_canvas: false,
@@ -148,4 +159,5 @@ pub struct InitialState {
     pub playback: Option<PlaybackSync>,
     pub lyrics: LyricsPayload,
     pub settings: AppSettings,
+    pub desktop_accent_hex: Option<String>,
 }

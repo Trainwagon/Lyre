@@ -1,4 +1,5 @@
 export type OverlayStyle = "clean" | "kinetic";
+export type AccentSource = "album" | "desktop";
 export type CardMode = "full" | "mini" | "micro";
 export type RepeatMode = "off" | "track" | "list";
 
@@ -11,6 +12,7 @@ export interface OverlayBounds {
 
 export interface AppSettings {
   overlayStyle: OverlayStyle;
+  accentSource?: AccentSource;
   overlayLocked: boolean;
   overlayVisible: boolean;
   overlayFullscreenCanvas: boolean;
@@ -79,4 +81,5 @@ export interface InitialState {
   playback: PlaybackSync | null;
   lyrics: LyricsPayload;
   settings: AppSettings;
+  desktopAccentHex?: string | null;
 }

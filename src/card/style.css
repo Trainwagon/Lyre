@@ -712,6 +712,7 @@ body[data-card-mode="mini"] .card-topbar {
 
 body[data-card-mode="mini"] .status-badge::after,
 body[data-card-mode="mini"] .source-label,
+body[data-card-mode="mini"] #btn-accent-source,
 body[data-card-mode="mini"] #btn-pin,
 body[data-card-mode="mini"] #btn-next-monitor,
 body[data-card-mode="mini"] .scrubber-row,
@@ -832,6 +833,7 @@ body[data-card-mode="micro"] .compact-progress {
   }
   .status-badge::after,
   .source-label,
+  #btn-accent-source,
   #btn-pin,
   #btn-next-monitor,
   .scrubber-row,

@@ -1,7 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { findActiveLineIndex, PlaybackClock } from "../shared/clock.ts";
-import { DEFAULT_ACCENT, extractAccentColor, type AccentPalette } from "../shared/color.ts";
+import {
+  DEFAULT_ACCENT,
+  extractAccentColor,
+  paletteFromHex,
+  type AccentPalette,
+} from "../shared/color.ts";
 import {
   computeLineDisplayEndMs,
   findActiveBeatIndex,
@@ -44,6 +49,7 @@ let currentLyrics: LyricsPayload = {
 };
 let currentSettings: AppSettings = {
   overlayStyle: "clean",
+  accentSource: "album",
   overlayLocked: true,
   overlayVisible: true,
   overlayFullscreenCanvas: false,
@@ -54,6 +60,7 @@ let currentSettings: AppSettings = {
   trackOffsets: {},
 };
 
+let desktopAccentHex: string | null = null;
 let activeLineIdx = -2;
 let activeBeatIdx = -2;
 let activePlan: KineticPlan | null = null;
@@ -70,22 +77,30 @@ function applyAccent(palette: AccentPalette): void {
   root.setProperty("--hero-gradient", palette.heroGradient);
 }
 
-async function updateTrackAccent(track: TrackInfo | null): Promise<void> {
+async function refreshAccent(): Promise<void> {
   const token = ++accentToken;
-  if (!track?.thumbnailDataUrl) {
+  if (currentSettings.accentSource === "desktop") {
+    applyAccent(paletteFromHex(desktopAccentHex));
+    return;
+  }
+  if (!currentTrack?.thumbnailDataUrl) {
     applyAccent(DEFAULT_ACCENT);
     return;
   }
-  const palette = await extractAccentColor(track.thumbnailDataUrl);
+  const palette = await extractAccentColor(currentTrack.thumbnailDataUrl);
   if (token === accentToken) {
     applyAccent(palette);
   }
 }
 
 function applySettingsUi(settings: AppSettings): void {
+  const prevSource = currentSettings.accentSource ?? "album";
   currentSettings = settings;
   document.body.classList.toggle("is-unlocked", !settings.overlayLocked);
   document.body.classList.toggle("is-full-canvas", settings.overlayFullscreenCanvas);
+  if ((settings.accentSource ?? "album") !== prevSource) {
+    void refreshAccent();
+  }
   activeLineIdx = -2;
   activeBeatIdx = -2;
   renderFrame(performance.now());
@@ -300,8 +315,10 @@ async function init(): Promise<void> {
   const initial = await invoke<InitialState>("get_initial_state");
   currentTrack = initial.track;
   currentLyrics = initial.lyrics;
+  desktopAccentHex = initial.desktopAccentHex ?? null;
+  currentSettings = initial.settings;
   clock.sync(initial.playback);
-  await updateTrackAccent(currentTrack);
+  await refreshAccent();
   applySettingsUi(initial.settings);
 
   await listen<TrackInfo | null>("track-changed", (event) => {
@@ -309,8 +326,15 @@ async function init(): Promise<void> {
     prevHeroWord = null;
     activeLineIdx = -2;
     activeBeatIdx = -2;
-    void updateTrackAccent(currentTrack);
+    void refreshAccent();
     renderFrame(performance.now());
+  });
+
+  await listen<string | null>("desktop-accent-changed", (event) => {
+    desktopAccentHex = event.payload;
+    if (currentSettings.accentSource === "desktop") {
+      void refreshAccent();
+    }
   });
 
   await listen<PlaybackSync | null>("playback-sync", (event) => {

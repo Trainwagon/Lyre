@@ -4,9 +4,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub const LYRICS_CACHE_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CachedLyrics {
+    #[serde(default)]
+    pub version: u32,
     pub track_key: String,
     pub status: LyricsStatus,
     pub lines: Vec<LyricLine>,
@@ -96,7 +100,7 @@ pub fn cache_file_path(dir: &Path, track_key: &str) -> PathBuf {
 pub fn read_cached_lyrics(dir: &Path, track_key: &str) -> Option<CachedLyrics> {
     let raw = fs::read_to_string(cache_file_path(dir, track_key)).ok()?;
     let cached: CachedLyrics = serde_json::from_str(&raw).ok()?;
-    if cached.track_key == track_key {
+    if cached.track_key == track_key && cached.version == LYRICS_CACHE_VERSION {
         Some(cached)
     } else {
         None
@@ -157,6 +161,7 @@ mod tests {
     fn lyrics_cache_roundtrip() {
         let dir = temp_test_dir("cache");
         let cached = CachedLyrics {
+            version: LYRICS_CACHE_VERSION,
             track_key: "ed sheeran|perfect|263".to_string(),
             status: LyricsStatus::Synced,
             lines: vec![LyricLine {

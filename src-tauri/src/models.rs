@@ -27,6 +27,15 @@ pub struct OverlayBounds {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    Track,
+    List,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -37,6 +46,8 @@ pub struct AppSettings {
     pub overlay_fullscreen_canvas: bool,
     #[serde(default)]
     pub card_mode: CardMode,
+    #[serde(default)]
+    pub card_pinned: bool,
     pub auto_hide_fullscreen: bool,
     pub overlay_bounds: Option<OverlayBounds>,
     pub track_offsets: HashMap<String, i64>,
@@ -50,6 +61,7 @@ impl Default for AppSettings {
             overlay_visible: true,
             overlay_fullscreen_canvas: false,
             card_mode: CardMode::Full,
+            card_pinned: false,
             auto_hide_fullscreen: true,
             overlay_bounds: None,
             track_offsets: HashMap::new(),
@@ -78,6 +90,10 @@ pub struct PlaybackSync {
     pub playback_rate: f64,
     pub is_playing: bool,
     pub offset_ms: i64,
+    pub shuffle_active: Option<bool>,
+    pub repeat_mode: Option<RepeatMode>,
+    pub can_toggle_shuffle: bool,
+    pub can_toggle_repeat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

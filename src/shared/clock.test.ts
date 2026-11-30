@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { findActiveLineIndex, PlaybackClock } from "./clock.ts";
 import { clampAccentHsl, contrastRatioRgb, rgbToHsl } from "./color.ts";
-import { buildWordTimings, findActiveBeatIndex, planKineticLine } from "./kinetic.ts";
+import { buildWordTimings, computeLineDisplayEndMs, findActiveBeatIndex, planKineticLine } from "./kinetic.ts";
 import type { LyricLine } from "./types.ts";
 
 describe("PlaybackClock", () => {
@@ -15,6 +15,10 @@ describe("PlaybackClock", () => {
         playbackRate: 1.0,
         isPlaying: true,
         offsetMs: 0,
+        shuffleActive: null,
+        repeatMode: null,
+        canToggleShuffle: false,
+        canToggleRepeat: false,
       },
       1000,
     );
@@ -35,6 +39,10 @@ describe("PlaybackClock", () => {
         playbackRate: 1.5,
         isPlaying: true,
         offsetMs: 0,
+        shuffleActive: true,
+        repeatMode: "list",
+        canToggleShuffle: true,
+        canToggleRepeat: true,
       },
       2000,
     );
@@ -48,6 +56,10 @@ describe("PlaybackClock", () => {
         playbackRate: 1.0,
         isPlaying: false,
         offsetMs: 0,
+        shuffleActive: false,
+        repeatMode: "off",
+        canToggleShuffle: true,
+        canToggleRepeat: true,
       },
       4000,
     );
@@ -133,6 +145,31 @@ describe("Kinetic engine v2", () => {
     }
     expect([...zones].some((z) => z.startsWith("corner-"))).toBe(true);
     expect([...zones].some((z) => z.startsWith("vertical-"))).toBe(true);
+  });
+
+  test("caps fast repeated-word pacing and auto-clears during long instrumental breaks", () => {
+    const fastRepeated: LyricLine = {
+      timeMs: 10_000,
+      text: "On and on and on and on and on",
+      words: null,
+    };
+    // Even if next line is 4.8s away, fast repeated words must reveal quickly (< 2.6s) instead of trailing behind.
+    const timings = buildWordTimings(fastRepeated, 14_800);
+    const lastWordStart = timings[timings.length - 1].startMs;
+    expect(lastWordStart - fastRepeated.timeMs).toBeLessThan(2600);
+
+    // Long 20s instrumental gap after a 4-word line must auto-hide well before the next line.
+    const beforeSolo: LyricLine = {
+      timeMs: 20_000,
+      text: "Fade into the night",
+      words: null,
+    };
+    const displayEnd = computeLineDisplayEndMs(beforeSolo, 40_000);
+    expect(displayEnd).toBeLessThan(26_000);
+    expect(displayEnd).toBeGreaterThanOrEqual(22_400);
+
+    // Normal close line (3s gap) stays cleanly visible right up to the next line without flickering.
+    expect(computeLineDisplayEndMs(beforeSolo, 23_000)).toBe(23_000);
   });
 });
 

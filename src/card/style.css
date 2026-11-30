@@ -1,14 +1,18 @@
 :root {
-  --bg-base: #111214;
-  --bg-surface: rgba(16, 17, 20, 0.93);
-  --bg-elevated: rgba(255, 255, 255, 0.055);
-  --bg-elevated-hover: rgba(255, 255, 255, 0.105);
-  --border-shell: rgba(255, 255, 255, 0.14);
+  --bg-base: #0d0e11;
+  --bg-shell: #0d0e11;
+  --bg-chrome: #14161b;
+  --bg-module: #181b22;
+  --bg-recessed: #08090c;
+  --bg-elevated: rgba(255, 255, 255, 0.06);
+  --bg-elevated-hover: rgba(255, 255, 255, 0.115);
+  --border-shell: rgba(255, 255, 255, 0.15);
+  --border-section: rgba(255, 255, 255, 0.10);
   --border-soft: rgba(255, 255, 255, 0.08);
   --border-control: rgba(255, 255, 255, 0.18);
   --text-primary: #f7f5f0;
-  --text-secondary: #b6bbc4;
-  --text-muted: #8b919b;
+  --text-secondary: #bcc1cb;
+  --text-muted: #9399a5;
   --accent: #ff7849;
   --accent-bright: #ffb085;
   --accent-deep: #d95224;
@@ -66,13 +70,8 @@ input[type="range"]:focus-visible {
   flex-direction: column;
   border-radius: 18px;
   border: 1px solid var(--border-shell);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
-  background:
-    radial-gradient(85% 36% at 88% 0%, var(--accent-soft), transparent 68%),
-    radial-gradient(65% 28% at 15% 100%, rgba(255, 255, 255, 0.03), transparent 70%),
-    var(--bg-surface);
-  /* Single glassmorphism surface for the Player Card (R-10). */
-  backdrop-filter: blur(20px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: var(--bg-shell);
   overflow: hidden;
 }
 
@@ -82,9 +81,11 @@ input[type="range"]:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 11px 14px 9px 16px;
-  border-bottom: 1px solid var(--border-soft);
+  padding: 10px 12px 9px 14px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-section);
   user-select: none;
+  flex-shrink: 0;
 }
 
 .brand-group {
@@ -175,12 +176,22 @@ input[type="range"]:focus-visible {
   transform: scale(0.94);
 }
 
+.icon-btn.is-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 /* Now Playing */
 .now-playing {
-  padding: 14px 16px 12px;
+  margin: 10px 12px 0;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg-module);
+  border: 1px solid var(--border-section);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
+  flex-shrink: 0;
 }
 
 .track-row {
@@ -330,25 +341,26 @@ input[type="range"]:focus-visible {
   transform: scale(1.2);
 }
 
-/* Transport Controls (Image 4 organic hierarchy) */
+/* Transport Controls (Spotify-style Shuffle / Prev / Play / Next / Repeat) */
 .transport-row {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 18px;
+  gap: 12px;
 }
 
 .transport-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   background: var(--bg-elevated);
   color: var(--text-primary);
-  transition: background-color 140ms ease, transform 100ms ease, filter 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, transform 100ms ease, filter 140ms ease;
 }
 
 .transport-btn:not(:disabled):hover {
@@ -359,9 +371,53 @@ input[type="range"]:focus-visible {
   transform: scale(0.93);
 }
 
+.transport-subtle {
+  width: 32px;
+  height: 32px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.transport-subtle:not(:disabled):hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.transport-subtle.is-active {
+  color: var(--accent);
+}
+
+.transport-subtle.is-active::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.repeat-one-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #111214;
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 12px;
+  text-align: center;
+}
+
 .transport-primary {
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   border: 0;
   background: linear-gradient(135deg, var(--accent-bright), var(--accent));
   color: #111214;
@@ -378,7 +434,7 @@ input[type="range"]:focus-visible {
 .lyrics-stage {
   flex: 1;
   min-height: 0;
-  padding: 2px 14px 10px;
+  padding: 10px 12px;
   display: flex;
 }
 
@@ -389,8 +445,9 @@ input[type="range"]:focus-visible {
   overflow-x: hidden;
   padding: 14px 12px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid var(--border-soft);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-section);
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.48);
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
@@ -487,13 +544,15 @@ input[type="range"]:focus-visible {
   font-weight: 700;
 }
 
-/* Fluid Footer Controls */
+/* Anchored Footer Controls Dock */
 .card-controls {
-  padding: 10px 14px 13px;
-  border-top: 1px solid var(--border-soft);
+  padding: 10px 12px 12px;
+  background: var(--bg-chrome);
+  border-top: 1px solid var(--border-section);
   display: flex;
   flex-direction: column;
   gap: 9px;
+  flex-shrink: 0;
 }
 
 .control-row,
@@ -624,33 +683,42 @@ input[type="range"]:focus-visible {
   background: linear-gradient(90deg, var(--accent), var(--accent-bright));
 }
 
-/* Mini Floating Mode (308x122): Album art + Track info + Transport + slim bar */
+/* Mini Floating Mode (316x140): Album art + Track info + Transport + slim bar */
 body[data-card-mode="mini"] .card-topbar {
-  padding: 6px 10px 4px 12px;
-  border-bottom: 0;
+  padding: 6px 10px 5px 12px;
+  border-bottom: 1px solid var(--border-soft);
 }
 
 body[data-card-mode="mini"] .status-badge::after,
 body[data-card-mode="mini"] .source-label,
+body[data-card-mode="mini"] #btn-pin,
+body[data-card-mode="mini"] #btn-next-monitor,
 body[data-card-mode="mini"] .scrubber-row,
+body[data-card-mode="mini"] .transport-subtle,
 body[data-card-mode="mini"] .lyrics-stage,
 body[data-card-mode="mini"] .card-controls {
   display: none;
 }
 
 body[data-card-mode="mini"] .now-playing {
-  padding: 2px 12px 10px;
+  margin: 0;
+  padding: 8px 12px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   gap: 8px;
+  flex: 1;
+  justify-content: center;
 }
 
 body[data-card-mode="mini"] .art-box {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 10px;
 }
 
 body[data-card-mode="mini"] .track-title {
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 body[data-card-mode="mini"] .track-artist {
@@ -675,7 +743,7 @@ body[data-card-mode="mini"] .compact-progress {
   display: block;
 }
 
-/* Micro Floating Mode (252x68): Ultra-compact pill with Album art + Title/Artist + inline play/next */
+/* Micro Floating Mode (264x72): Ultra-compact pill with Album art + Title/Artist + inline play/next */
 body[data-card-mode="micro"] .card-shell {
   border-radius: 16px;
   justify-content: center;
@@ -690,7 +758,11 @@ body[data-card-mode="micro"] .card-controls {
 }
 
 body[data-card-mode="micro"] .now-playing {
+  margin: 0;
   padding: 8px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   gap: 0;
 }
 
@@ -715,6 +787,111 @@ body[data-card-mode="micro"] .micro-actions {
 body[data-card-mode="micro"] .compact-progress {
   display: block;
   height: 2px;
+}
+
+/* Responsive Drag-Resize Breakpoints: cleanly crop sections as window height shrinks */
+@media (max-width: 290px) {
+  .transport-subtle {
+    display: none;
+  }
+}
+
+@media (max-height: 410px) {
+  .lyrics-stage {
+    display: none;
+  }
+  .now-playing {
+    margin-bottom: 10px;
+  }
+}
+
+@media (max-height: 255px) {
+  .card-topbar {
+    padding: 6px 10px 5px 12px;
+  }
+  .status-badge::after,
+  .source-label,
+  #btn-pin,
+  #btn-next-monitor,
+  .scrubber-row,
+  .transport-subtle,
+  .lyrics-stage,
+  .card-controls {
+    display: none;
+  }
+  .now-playing {
+    margin: 0;
+    padding: 8px 12px 10px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    gap: 8px;
+    flex: 1;
+    justify-content: center;
+  }
+  .art-box {
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+  }
+  .track-title {
+    font-size: 13.5px;
+  }
+  .track-artist {
+    font-size: 11.5px;
+  }
+  .transport-btn {
+    width: 30px;
+    height: 30px;
+  }
+  .transport-primary {
+    width: 34px;
+    height: 34px;
+  }
+  .compact-progress {
+    display: block;
+  }
+}
+
+@media (max-height: 112px) {
+  .card-shell {
+    border-radius: 16px;
+    justify-content: center;
+  }
+  .card-topbar,
+  .scrubber-row,
+  .transport-row,
+  .lyrics-stage,
+  .card-controls {
+    display: none;
+  }
+  .now-playing {
+    margin: 0;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    gap: 0;
+    flex: 0 1 auto;
+  }
+  .art-box {
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+  }
+  .track-title {
+    font-size: 13px;
+  }
+  .track-artist {
+    font-size: 11px;
+  }
+  .micro-actions {
+    display: inline-flex;
+  }
+  .compact-progress {
+    display: block;
+    height: 2px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

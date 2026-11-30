@@ -17,6 +17,8 @@ const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 const statusBadge = document.getElementById("status-badge") as HTMLSpanElement;
 const statusText = document.getElementById("status-text") as HTMLSpanElement;
 const sourceLabel = document.getElementById("source-label") as HTMLSpanElement;
+const btnPin = document.getElementById("btn-pin") as HTMLButtonElement;
+const btnNextMonitor = document.getElementById("btn-next-monitor") as HTMLButtonElement;
 const btnCardMode = document.getElementById("btn-card-mode") as HTMLButtonElement;
 const btnHide = document.getElementById("btn-hide") as HTMLButtonElement;
 
@@ -30,9 +32,12 @@ const timeCurrent = document.getElementById("time-current") as HTMLSpanElement;
 const timeTotal = document.getElementById("time-total") as HTMLSpanElement;
 const seekBar = document.getElementById("seek-bar") as HTMLInputElement;
 
+const btnShuffle = document.getElementById("btn-shuffle") as HTMLButtonElement;
 const btnPrev = document.getElementById("btn-prev") as HTMLButtonElement;
 const btnPlayPause = document.getElementById("btn-play-pause") as HTMLButtonElement;
 const btnNext = document.getElementById("btn-next") as HTMLButtonElement;
+const btnRepeat = document.getElementById("btn-repeat") as HTMLButtonElement;
+const repeatOneBadge = document.getElementById("repeat-one-badge") as HTMLSpanElement;
 const iconPlay = document.getElementById("icon-play") as unknown as SVGElement;
 const iconPause = document.getElementById("icon-pause") as unknown as SVGElement;
 
@@ -81,6 +86,7 @@ let currentSettings: AppSettings = {
   overlayVisible: true,
   overlayFullscreenCanvas: false,
   cardMode: "full",
+  cardPinned: false,
   autoHideFullscreen: true,
   overlayBounds: null,
   trackOffsets: {},
@@ -210,6 +216,10 @@ function renderSettings(settings: AppSettings): void {
   btnCardMode.title = modeTip;
   btnCardMode.setAttribute("aria-label", modeTip);
 
+  btnPin.classList.toggle("is-active", settings.cardPinned);
+  btnPin.setAttribute("aria-pressed", String(settings.cardPinned));
+  btnPin.title = settings.cardPinned ? "Unpin player card" : "Pin on top";
+
   const isClean = settings.overlayStyle === "clean";
   btnStyleClean.classList.toggle("is-active", isClean);
   btnStyleClean.setAttribute("aria-pressed", String(isClean));
@@ -265,10 +275,17 @@ function renderLyrics(payload: LyricsPayload): void {
       btn.type = "button";
       btn.className = "lyric-line";
       btn.textContent = line.text.trim() ? line.text : "...";
+      btn.title = "Click to seek, right-click to sync offset to this line";
       btn.addEventListener("click", () => {
         if (inTauri) {
           void invoke("media_seek", { positionMs: line.timeMs });
         }
+      });
+      btn.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        if (!inTauri || !clock.hasTrack()) return;
+        const delta = Math.round(line.timeMs - clock.rawNowMs());
+        void invoke("set_offset", { offsetMs: delta });
       });
       frag.appendChild(btn);
       return btn;
@@ -299,12 +316,41 @@ function renderPlaybackStatus(pb: PlaybackSync | null): void {
     statusBadge.classList.remove("is-playing");
     statusText.textContent = currentTrack ? "Paused" : "Idle";
     setPlayIcons(false);
+    btnShuffle.disabled = true;
+    btnShuffle.classList.remove("is-active");
+    btnShuffle.setAttribute("aria-pressed", "false");
+    btnRepeat.disabled = true;
+    btnRepeat.classList.remove("is-active");
+    btnRepeat.setAttribute("aria-pressed", "false");
+    repeatOneBadge.hidden = true;
     return;
   }
   statusBadge.classList.toggle("is-playing", pb.isPlaying);
   statusText.textContent = pb.isPlaying ? "Playing" : "Paused";
   setPlayIcons(pb.isPlaying);
   btnOffsetReset.textContent = formatOffset(pb.offsetMs);
+
+  const shuffleOn = pb.shuffleActive === true;
+  btnShuffle.disabled = !pb.canToggleShuffle;
+  btnShuffle.classList.toggle("is-active", shuffleOn);
+  btnShuffle.setAttribute("aria-pressed", String(shuffleOn));
+  btnShuffle.title = pb.canToggleShuffle
+    ? shuffleOn ? "Shuffle: On" : "Shuffle: Off"
+    : "Shuffle not exposed by this player";
+
+  const repeatMode = pb.repeatMode ?? "off";
+  const repeatOn = repeatMode !== "off";
+  btnRepeat.disabled = !pb.canToggleRepeat;
+  btnRepeat.classList.toggle("is-active", repeatOn);
+  btnRepeat.setAttribute("aria-pressed", String(repeatOn));
+  repeatOneBadge.hidden = repeatMode !== "track";
+  btnRepeat.title = pb.canToggleRepeat
+    ? repeatMode === "track"
+      ? "Repeat: One"
+      : repeatMode === "list"
+        ? "Repeat: All"
+        : "Repeat: Off"
+    : "Repeat not exposed by this player";
 }
 
 function updatePlaybackFrame(perfNow: number): void {
@@ -389,6 +435,19 @@ function setCardMode(mode: CardMode): void {
   void invoke("set_card_mode", { mode });
 }
 
+btnPin.addEventListener("click", () => {
+  const next = !currentSettings.cardPinned;
+  if (!inTauri) {
+    renderSettings({ ...currentSettings, cardPinned: next });
+    return;
+  }
+  void invoke("set_card_pinned", { pinned: next });
+});
+
+btnNextMonitor.addEventListener("click", () => {
+  if (inTauri) void invoke("move_overlay_next_monitor");
+});
+
 btnCardMode.addEventListener("click", () => setCardMode(nextCardMode(currentSettings.cardMode)));
 btnMicroExpand.addEventListener("click", () => setCardMode("full"));
 artBox.addEventListener("dblclick", () => {
@@ -399,6 +458,9 @@ artBox.addEventListener("dblclick", () => {
 
 btnHide.addEventListener("click", () => {
   if (inTauri) void invoke("hide_card");
+});
+btnShuffle.addEventListener("click", () => {
+  if (inTauri) void invoke("media_toggle_shuffle");
 });
 btnPrev.addEventListener("click", () => {
   if (inTauri) void invoke("media_prev");
@@ -414,6 +476,9 @@ btnNext.addEventListener("click", () => {
 });
 btnMicroNext.addEventListener("click", () => {
   if (inTauri) void invoke("media_next");
+});
+btnRepeat.addEventListener("click", () => {
+  if (inTauri) void invoke("media_cycle_repeat");
 });
 btnRetry.addEventListener("click", () => {
   if (inTauri) void invoke("retry_lyrics");
@@ -457,14 +522,14 @@ btnOverlayLock.addEventListener("click", () => {
   void invoke("set_overlay_locked", { locked: next });
 });
 
-btnOffsetMinus.addEventListener("click", () => {
-  if (inTauri) void invoke("adjust_offset", { deltaMs: -100 });
+btnOffsetMinus.addEventListener("click", (ev) => {
+  if (inTauri) void invoke("adjust_offset", { deltaMs: ev.shiftKey ? -500 : -100 });
 });
 btnOffsetReset.addEventListener("click", () => {
   if (inTauri) void invoke("reset_offset");
 });
-btnOffsetPlus.addEventListener("click", () => {
-  if (inTauri) void invoke("adjust_offset", { deltaMs: 100 });
+btnOffsetPlus.addEventListener("click", (ev) => {
+  if (inTauri) void invoke("adjust_offset", { deltaMs: ev.shiftKey ? 500 : 100 });
 });
 
 async function init(): Promise<void> {

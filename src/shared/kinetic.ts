@@ -53,22 +53,42 @@ function endsClause(word: string): boolean {
   return /[,;:.!?)\]]$/.test(word);
 }
 
+export function computeLineDisplayEndMs(
+  line: LyricLine,
+  nextLineStartMs: number | null,
+): number {
+  let naturalEnd: number;
+  if (line.words && line.words.length > 0) {
+    const lastWordMs = line.words[line.words.length - 1].timeMs;
+    naturalEnd = Math.max(line.timeMs + 2200, lastWordMs + 1600);
+  } else {
+    const tokens = line.text.trim().split(/\s+/).filter(Boolean);
+    const holdMs = Math.min(6000, Math.max(2400, 1400 + tokens.length * 360));
+    naturalEnd = line.timeMs + holdMs;
+  }
+
+  if (nextLineStartMs !== null) {
+    if (nextLineStartMs <= naturalEnd + 1400) {
+      return Math.max(line.timeMs + 450, nextLineStartMs);
+    }
+    // Long gap before next lyric indicates an instrumental break; clear after natural hold.
+    return Math.min(nextLineStartMs, naturalEnd);
+  }
+
+  return naturalEnd;
+}
+
 export function buildWordTimings(
   line: LyricLine,
   nextLineStartMs: number | null,
 ): Omit<WordTiming, "isHero" | "isAccent">[] {
-  const windowEnd = Math.max(
-    line.timeMs + 450,
-    nextLineStartMs !== null
-      ? Math.min(nextLineStartMs, line.timeMs + 4800)
-      : line.timeMs + 3200,
-  );
+  const windowEnd = computeLineDisplayEndMs(line, nextLineStartMs);
 
   if (line.words && line.words.length > 0) {
     return line.words.map((w, idx) => {
       const nextStart = line.words![idx + 1]?.timeMs ?? windowEnd;
       const startMs = w.timeMs;
-      const endMs = Math.max(startMs + 100, nextStart);
+      const endMs = Math.max(startMs + 100, Math.min(windowEnd, nextStart));
       return { text: w.text, startMs, endMs };
     });
   }
@@ -76,8 +96,11 @@ export function buildWordTimings(
   const tokens = line.text.trim().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return [];
 
-  const totalSpan = Math.max(360, windowEnd - line.timeMs);
-  const activeSpan = Math.round(totalSpan * 0.90);
+  const totalSpan = Math.max(320, windowEnd - line.timeMs);
+  const totalChars = tokens.reduce((acc, t) => acc + stripPunctuation(t).length, 0);
+  // Cap vocal delivery span so fast/repeated lines finish with the singer instead of trailing behind.
+  const estimatedSpeechMs = Math.min(3000, 260 + tokens.length * 195 + totalChars * 22);
+  const activeSpan = Math.max(260, Math.min(Math.round(totalSpan * 0.74), estimatedSpeechMs));
   const weights = tokens.map((t) => stripPunctuation(t).length + 2);
   const totalWeight = weights.reduce((acc, w) => acc + w, 0);
 
@@ -85,7 +108,7 @@ export function buildWordTimings(
   return tokens.map((text, idx) => {
     const slice = Math.round((weights[idx] / totalWeight) * activeSpan);
     const startMs = cursor;
-    const endMs = idx === tokens.length - 1 ? windowEnd : Math.max(startMs + 75, cursor + slice);
+    const endMs = idx === tokens.length - 1 ? windowEnd : Math.max(startMs + 65, cursor + slice);
     cursor = endMs;
     return { text, startMs, endMs };
   });

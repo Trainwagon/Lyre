@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { findActiveLineIndex, PlaybackClock } from "../shared/clock.ts";
 import { DEFAULT_ACCENT, extractAccentColor, type AccentPalette } from "../shared/color.ts";
 import {
+  computeLineDisplayEndMs,
   findActiveBeatIndex,
   planKineticLine,
   type KineticBeat,
@@ -23,6 +24,8 @@ const cleanCurrent = document.getElementById("clean-current") as HTMLParagraphEl
 const cleanNext = document.getElementById("clean-next") as HTMLParagraphElement;
 const kineticView = document.getElementById("kinetic-view") as HTMLDivElement;
 const kineticHero = document.getElementById("kinetic-hero") as HTMLDivElement;
+const kineticHeroShadow = document.getElementById("kinetic-hero-shadow") as HTMLSpanElement;
+const kineticHeroFill = document.getElementById("kinetic-hero-fill") as HTMLSpanElement;
 const kineticPhrase = document.getElementById("kinetic-phrase") as HTMLParagraphElement;
 const unlockPreview = document.getElementById("unlock-preview") as HTMLParagraphElement;
 const lockBtn = document.getElementById("btn-lock") as HTMLButtonElement;
@@ -43,6 +46,7 @@ let currentSettings: AppSettings = {
   overlayVisible: true,
   overlayFullscreenCanvas: false,
   cardMode: "full",
+  cardPinned: false,
   autoHideFullscreen: true,
   overlayBounds: null,
   trackOffsets: {},
@@ -91,8 +95,9 @@ function clearViews(): void {
   kineticView.hidden = true;
   cleanCurrent.textContent = "";
   cleanNext.textContent = "";
-  kineticHero.textContent = "";
-  kineticHero.dataset.text = "";
+  kineticHero.hidden = true;
+  kineticHeroShadow.textContent = "";
+  kineticHeroFill.textContent = "";
   kineticPhrase.textContent = "";
   wordEls = [];
   activePlan = null;
@@ -103,14 +108,17 @@ function mountBeat(beat: KineticBeat): void {
   kineticView.dataset.zone = beat.zone;
 
   if (beat.heroWord) {
+    kineticHero.hidden = false;
+    kineticHero.style.setProperty("--hero-chars", String(Math.max(3, beat.heroWord.length)));
     kineticHero.style.animation = "none";
     void kineticHero.offsetWidth;
     kineticHero.style.animation = "";
-    kineticHero.textContent = beat.heroWord;
-    kineticHero.dataset.text = beat.heroWord;
+    kineticHeroShadow.textContent = beat.heroWord;
+    kineticHeroFill.textContent = beat.heroWord;
   } else {
-    kineticHero.textContent = "";
-    kineticHero.dataset.text = "";
+    kineticHero.hidden = true;
+    kineticHeroShadow.textContent = "";
+    kineticHeroFill.textContent = "";
   }
 
   kineticPhrase.textContent = "";
@@ -123,7 +131,7 @@ function mountBeat(beat: KineticBeat): void {
   });
 }
 
-function renderActiveLine(idx: number, nowMs: number): void {
+function renderActiveLine(idx: number, nowMs: number): boolean {
   const lines = currentLyrics.lines;
   const line = idx >= 0 ? lines[idx] : null;
   const nextLine = idx >= 0 && idx + 1 < lines.length ? lines[idx + 1] : null;
@@ -131,7 +139,14 @@ function renderActiveLine(idx: number, nowMs: number): void {
   if (!line || !line.text.trim()) {
     clearViews();
     unlockPreview.hidden = currentSettings.overlayLocked;
-    return;
+    return false;
+  }
+
+  const displayEnd = computeLineDisplayEndMs(line, nextLine ? nextLine.timeMs : null);
+  if (nowMs >= displayEnd) {
+    clearViews();
+    unlockPreview.hidden = currentSettings.overlayLocked;
+    return false;
   }
 
   unlockPreview.hidden = true;
@@ -147,7 +162,7 @@ function renderActiveLine(idx: number, nowMs: number): void {
       cleanCurrent.textContent = line.text;
       cleanNext.textContent = nextLine?.text.trim() ? nextLine.text : "";
     }
-    return;
+    return true;
   }
 
   cleanView.hidden = true;
@@ -163,12 +178,12 @@ function renderActiveLine(idx: number, nowMs: number): void {
 
   if (!activePlan || activePlan.beats.length === 0) {
     clearViews();
-    return;
+    return false;
   }
 
   const beatIdx = findActiveBeatIndex(activePlan.beats, nowMs);
   const beat = activePlan.beats[beatIdx];
-  if (!beat) return;
+  if (!beat) return false;
 
   if (beatIdx !== activeBeatIdx) {
     mountBeat(beat);
@@ -184,6 +199,7 @@ function renderActiveLine(idx: number, nowMs: number): void {
       el.classList.remove("is-revealed");
     }
   }
+  return true;
 }
 
 function renderFrame(perfNow: number): void {
@@ -200,8 +216,8 @@ function renderFrame(perfNow: number): void {
 
   const nowMs = clock.nowMs(perfNow);
   const idx = findActiveLineIndex(currentLyrics.lines, nowMs);
-  renderActiveLine(idx, nowMs);
-  activeLineIdx = idx;
+  const rendered = renderActiveLine(idx, nowMs);
+  activeLineIdx = rendered ? idx : -2;
 }
 
 function stopLoop(): void {

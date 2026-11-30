@@ -89,14 +89,21 @@ fn sync_tray_checkmarks(items: &TrayMenuItems, settings: &AppSettings) {
         .set_checked(settings.auto_hide_fullscreen);
 }
 
-fn apply_card_mode_window(app: &AppHandle<Wry>, mode: CardMode) {
+fn apply_card_mode_window(app: &AppHandle<Wry>, mode: CardMode, card_pinned: bool) {
     if let Some(card) = app.get_webview_window("card") {
         let (w, h, on_top) = match mode {
-            CardMode::Full => (390.0, 590.0, false),
-            CardMode::Mini => (308.0, 122.0, true),
-            CardMode::Micro => (252.0, 68.0, true),
+            CardMode::Full => (390.0, 600.0, card_pinned),
+            CardMode::Mini => (316.0, 140.0, true),
+            CardMode::Micro => (264.0, 72.0, true),
         };
         let _ = card.set_size(LogicalSize::new(w, h));
+        let _ = card.set_always_on_top(on_top);
+    }
+}
+
+fn apply_card_always_on_top(app: &AppHandle<Wry>, mode: CardMode, card_pinned: bool) {
+    if let Some(card) = app.get_webview_window("card") {
+        let on_top = mode != CardMode::Full || card_pinned;
         let _ = card.set_always_on_top(on_top);
     }
 }
@@ -177,11 +184,14 @@ async fn commit_settings(app: &AppHandle<Wry>, state: &AppState, mutator: impl F
         let mut guard = state.inner.lock().await;
         let prev_fs_canvas = guard.settings.overlay_fullscreen_canvas;
         let prev_card_mode = guard.settings.card_mode;
+        let prev_card_pinned = guard.settings.card_pinned;
         mutator(&mut guard.settings);
         let auto_hidden = guard.auto_hidden_by_fullscreen;
         apply_overlay_window_state(app, &mut guard.settings, prev_fs_canvas, auto_hidden);
         if guard.settings.card_mode != prev_card_mode {
-            apply_card_mode_window(app, guard.settings.card_mode);
+            apply_card_mode_window(app, guard.settings.card_mode, guard.settings.card_pinned);
+        } else if guard.settings.card_pinned != prev_card_pinned {
+            apply_card_always_on_top(app, guard.settings.card_mode, guard.settings.card_pinned);
         }
         let _ = store::save_settings(&guard.data_dir, &guard.settings);
         guard.settings.clone()
@@ -243,6 +253,44 @@ async fn media_prev(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn media_seek(position_ms: u64, state: State<'_, AppState>) -> Result<(), String> {
     send_smtc_command(&state, MediaCommand::Seek(position_ms));
+    Ok(())
+}
+
+#[tauri::command]
+async fn media_toggle_shuffle(state: State<'_, AppState>) -> Result<(), String> {
+    send_smtc_command(&state, MediaCommand::ToggleShuffle);
+    Ok(())
+}
+
+#[tauri::command]
+async fn media_cycle_repeat(state: State<'_, AppState>) -> Result<(), String> {
+    send_smtc_command(&state, MediaCommand::CycleRepeat);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_offset(
+    offset_ms: i64,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let (settings_snap, playback_snap) = {
+        let mut guard = state.inner.lock().await;
+        let Some(track_key) = guard.track.as_ref().map(|t| t.track_key.clone()) else {
+            return Ok(());
+        };
+        let clamped = offset_ms.clamp(-30_000, 30_000);
+        store::set_track_offset(&mut guard.settings, &track_key, clamped);
+        let _ = store::save_settings(&guard.data_dir, &guard.settings);
+        if let Some(ref mut pb) = guard.playback {
+            pb.offset_ms = clamped;
+        }
+        (guard.settings.clone(), guard.playback.clone())
+    };
+    let _ = app.emit("settings-changed", &settings_snap);
+    if let Some(pb) = playback_snap {
+        let _ = app.emit("playback-sync", &pb);
+    }
     Ok(())
 }
 
@@ -435,6 +483,16 @@ async fn set_card_mode(
 }
 
 #[tauri::command]
+async fn set_card_pinned(
+    pinned: bool,
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    commit_settings(&app, &state, |s| s.card_pinned = pinned).await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn set_auto_hide_fullscreen(
     enabled: bool,
     app: AppHandle<Wry>,
@@ -574,6 +632,13 @@ fn spawn_smtc_consumer(
                             .map(|a| snap.is_playing && a.emitted_at.elapsed() >= Duration::from_secs(2))
                             .unwrap_or(true);
 
+                        let controls_changed = guard.playback.as_ref().is_none_or(|pb| {
+                            pb.shuffle_active != snap.shuffle_active
+                                || pb.repeat_mode != snap.repeat_mode
+                                || pb.can_toggle_shuffle != snap.can_toggle_shuffle
+                                || pb.can_toggle_repeat != snap.can_toggle_repeat
+                        });
+
                         let snap_needed = should_snap_anchor(
                             extrapolated,
                             snap.position_ms,
@@ -581,7 +646,7 @@ fn spawn_smtc_consumer(
                             track_changed,
                         );
 
-                        if snap_needed || heartbeat_due {
+                        if snap_needed || heartbeat_due || controls_changed {
                             let chosen_pos = if snap_needed || !snap.timeline_valid {
                                 snap.position_ms
                             } else {
@@ -596,6 +661,10 @@ fn spawn_smtc_consumer(
                                 playback_rate: snap.playback_rate,
                                 is_playing: snap.is_playing,
                                 offset_ms,
+                                shuffle_active: snap.shuffle_active,
+                                repeat_mode: snap.repeat_mode,
+                                can_toggle_shuffle: snap.can_toggle_shuffle,
+                                can_toggle_repeat: snap.can_toggle_repeat,
                             };
                             let now = Instant::now();
                             guard.anchor = Some(PlaybackAnchor {
@@ -688,7 +757,7 @@ pub fn run() {
             let settings = store::load_settings(&data_dir);
 
             position_overlay_on_startup(&handle, &settings);
-            apply_card_mode_window(&handle, settings.card_mode);
+            apply_card_mode_window(&handle, settings.card_mode, settings.card_pinned);
 
             let item_card = MenuItemBuilder::with_id("toggle_card", "Show / Hide Player Card")
                 .build(app)?;
@@ -890,7 +959,10 @@ pub fn run() {
             media_next,
             media_prev,
             media_seek,
+            media_toggle_shuffle,
+            media_cycle_repeat,
             adjust_offset,
+            set_offset,
             reset_offset,
             retry_lyrics,
             set_overlay_locked,
@@ -899,6 +971,7 @@ pub fn run() {
             set_overlay_fullscreen_canvas,
             move_overlay_next_monitor,
             set_card_mode,
+            set_card_pinned,
             set_auto_hide_fullscreen,
             hide_card,
             toggle_card,

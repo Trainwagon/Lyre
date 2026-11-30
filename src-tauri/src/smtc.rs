@@ -1,4 +1,4 @@
-use crate::models::TrackInfo;
+use crate::models::{RepeatMode, TrackInfo};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -8,6 +8,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
@@ -23,6 +24,10 @@ pub struct SmtcSnapshot {
     pub playback_rate: f64,
     pub is_playing: bool,
     pub timeline_valid: bool,
+    pub shuffle_active: Option<bool>,
+    pub repeat_mode: Option<RepeatMode>,
+    pub can_toggle_shuffle: bool,
+    pub can_toggle_repeat: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +42,8 @@ pub enum MediaCommand {
     Next,
     Prev,
     Seek(u64),
+    ToggleShuffle,
+    CycleRepeat,
 }
 
 #[derive(Debug, Clone)]
@@ -292,6 +299,33 @@ fn execute_command(
                 let _ = op.get();
             }
         }
+        MediaCommand::ToggleShuffle => {
+            let current = session
+                .GetPlaybackInfo()
+                .ok()
+                .and_then(|p| p.IsShuffleActive().ok())
+                .and_then(|v| v.Value().ok())
+                .unwrap_or(false);
+            if let Ok(op) = session.TryChangeShuffleActiveAsync(!current) {
+                let _ = op.get();
+            }
+        }
+        MediaCommand::CycleRepeat => {
+            let current = session
+                .GetPlaybackInfo()
+                .ok()
+                .and_then(|p| p.AutoRepeatMode().ok())
+                .and_then(|v| v.Value().ok())
+                .unwrap_or(MediaPlaybackAutoRepeatMode::None);
+            let next = match current {
+                MediaPlaybackAutoRepeatMode::None => MediaPlaybackAutoRepeatMode::List,
+                MediaPlaybackAutoRepeatMode::List => MediaPlaybackAutoRepeatMode::Track,
+                _ => MediaPlaybackAutoRepeatMode::None,
+            };
+            if let Ok(op) = session.TryChangeAutoRepeatModeAsync(next) {
+                let _ = op.get();
+            }
+        }
     }
 }
 
@@ -363,6 +397,28 @@ pub fn spawn_smtc_watcher(event_tx: UnboundedSender<SmtcEvent>) -> Sender<SmtcSi
                                 .and_then(|p| p.PlaybackRate().ok())
                                 .and_then(|r| r.Value().ok())
                                 .unwrap_or(1.0);
+                            let shuffle_active = playback
+                                .as_ref()
+                                .and_then(|p| p.IsShuffleActive().ok())
+                                .and_then(|v| v.Value().ok());
+                            let repeat_mode = playback
+                                .as_ref()
+                                .and_then(|p| p.AutoRepeatMode().ok())
+                                .and_then(|v| v.Value().ok())
+                                .map(|m| match m {
+                                    MediaPlaybackAutoRepeatMode::Track => RepeatMode::Track,
+                                    MediaPlaybackAutoRepeatMode::List => RepeatMode::List,
+                                    _ => RepeatMode::Off,
+                                });
+                            let controls = playback.as_ref().and_then(|p| p.Controls().ok());
+                            let can_toggle_shuffle = controls
+                                .as_ref()
+                                .and_then(|c| c.IsShuffleEnabled().ok())
+                                .unwrap_or(false);
+                            let can_toggle_repeat = controls
+                                .as_ref()
+                                .and_then(|c| c.IsRepeatEnabled().ok())
+                                .unwrap_or(false);
 
                             let timeline = session.GetTimelineProperties().ok();
                             let raw_pos_ms = timeline
@@ -416,6 +472,10 @@ pub fn spawn_smtc_watcher(event_tx: UnboundedSender<SmtcEvent>) -> Sender<SmtcSi
                                 playback_rate,
                                 is_playing,
                                 timeline_valid,
+                                shuffle_active,
+                                repeat_mode,
+                                can_toggle_shuffle,
+                                can_toggle_repeat,
                             };
                             was_active = true;
                             let _ = event_tx.send(SmtcEvent::Update(snapshot));

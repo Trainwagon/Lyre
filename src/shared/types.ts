@@ -1,5 +1,6 @@
 export type OverlayStyle = "clean" | "kinetic";
 export type CardMode = "full" | "mini" | "micro";
+export type RepeatMode = "off" | "track" | "list";
 
 export interface OverlayBounds {
   x: number;
@@ -14,6 +15,7 @@ export interface AppSettings {
   overlayVisible: boolean;
   overlayFullscreenCanvas: boolean;
   cardMode: CardMode;
+  cardPinned: boolean;
   autoHideFullscreen: boolean;
   overlayBounds: OverlayBounds | null;
   trackOffsets: Record<string, number>;
@@ -36,6 +38,10 @@ export interface PlaybackSync {
   playbackRate: number;
   isPlaying: boolean;
   offsetMs: number;
+  shuffleActive: boolean | null;
+  repeatMode: RepeatMode | null;
+  canToggleShuffle: boolean;
+  canToggleRepeat: boolean;
 }
 
 export interface LyricWord {

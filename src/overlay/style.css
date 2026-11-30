@@ -196,42 +196,46 @@ body.is-full-canvas .clean-view {
   align-items: flex-start;
   justify-content: flex-start;
   text-align: left;
-  padding: 4vh 3vw;
+  padding: 5vh 4vw;
 }
 
 .kinetic-view[data-zone="corner-tr"] {
   align-items: flex-end;
   justify-content: flex-start;
   text-align: right;
-  padding: 4vh 3vw;
+  padding: 5vh 4vw;
 }
 
 .kinetic-view[data-zone="corner-bl"] {
   align-items: flex-start;
   justify-content: flex-end;
   text-align: left;
-  padding: 4vh 3vw;
+  padding: 5vh 4vw;
 }
 
 .kinetic-view[data-zone="corner-br"] {
   align-items: flex-end;
   justify-content: flex-end;
   text-align: right;
-  padding: 4vh 3vw;
+  padding: 5vh 4vw;
+}
+
+body.is-full-canvas .kinetic-view[data-zone^="corner-"] {
+  padding: 11vh 9vw;
 }
 
 .kinetic-view[data-zone="vertical-left"] {
   align-items: flex-start;
   justify-content: center;
   text-align: left;
-  padding-left: 5vw;
+  padding-left: 7vw;
 }
 
 .kinetic-view[data-zone="vertical-right"] {
   align-items: flex-end;
   justify-content: center;
   text-align: right;
-  padding-right: 5vw;
+  padding-right: 7vw;
 }
 
 .kinetic-view[data-zone="vertical-center"] {
@@ -240,49 +244,52 @@ body.is-full-canvas .clean-view {
   text-align: center;
 }
 
-/* ALIVE-inspired luminous translucent-glass Hero Word with crisp dark 3D extrusion */
+/* ALIVE-inspired luminous translucent-glass Hero Word with separated shadow & glass fill layers */
 .kinetic-hero {
+  --hero-chars: 5;
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
   font-family: var(--font-display);
-  font-size: clamp(92px, 18vw, 240px);
+  font-size: clamp(54px, min(20vw, calc(82vw / (var(--hero-chars) * 0.66))), 230px);
   font-weight: 700;
   line-height: 0.90;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  background: var(--hero-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-stroke: 1.5px rgba(255, 255, 255, 0.34);
-  filter: drop-shadow(0 0 26px var(--accent-glow));
   pointer-events: none;
   z-index: 1;
   animation: hero-slam 120ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 body.is-full-canvas .kinetic-hero {
-  font-size: clamp(130px, 23vw, 320px);
+  font-size: clamp(72px, min(24vw, calc(84vw / (var(--hero-chars) * 0.66))), 310px);
 }
 
-.kinetic-hero::before {
-  content: attr(data-text);
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: rgba(8, 9, 12, 0.84);
-  -webkit-text-stroke: 2px rgba(8, 9, 12, 0.92);
-  transform: translate(6px, 6px);
-  z-index: -1;
+.kinetic-hero-shadow,
+.kinetic-hero-fill {
+  grid-area: 1 / 1;
+  display: inline-block;
+  max-width: 94vw;
+  white-space: nowrap;
 }
 
-.kinetic-hero:empty {
-  display: none;
+.kinetic-hero-shadow {
+  z-index: 1;
+  color: rgba(8, 9, 12, 0.78);
+  -webkit-text-stroke: 2px rgba(8, 9, 12, 0.88);
+  transform: translate(7px, 7px);
+}
+
+.kinetic-hero-fill {
+  z-index: 2;
+  background: var(--hero-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-stroke: 1.5px rgba(255, 255, 255, 0.58);
+  filter: drop-shadow(0 0 24px var(--accent-glow));
 }
 
 .kinetic-phrase {
@@ -337,7 +344,11 @@ body.is-full-canvas .kinetic-hero {
 }
 
 .kinetic-view[data-zone^="corner-"] .kinetic-phrase {
-  font-size: clamp(30px, 4.2vw, 56px);
+  font-size: clamp(38px, 5.2vw, 72px);
+}
+
+body.is-full-canvas .kinetic-view[data-zone^="corner-"] .kinetic-phrase {
+  font-size: clamp(48px, 6.2vw, 92px);
 }
 
 .kinetic-phrase:empty {

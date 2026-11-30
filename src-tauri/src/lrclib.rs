@@ -1,5 +1,5 @@
 use crate::models::{LyricLine, LyricWord, LyricsPayload, LyricsStatus, TrackInfo};
-use crate::store::{read_cached_lyrics, write_cached_lyrics, CachedLyrics};
+use crate::store::{read_cached_lyrics, write_cached_lyrics, CachedLyrics, LYRICS_CACHE_VERSION};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::Path;
@@ -250,8 +250,18 @@ fn parse_enhanced_words(body: &str) -> (String, Option<Vec<LyricWord>>) {
     }
 }
 
+fn parse_offset_tag(tag: &str) -> Option<i64> {
+    let (key, val) = tag.split_once(':')?;
+    if key.trim().eq_ignore_ascii_case("offset") {
+        val.trim().parse::<i64>().ok()
+    } else {
+        None
+    }
+}
+
 pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
     let mut lines = Vec::new();
+    let mut lrc_offset_ms: i64 = 0;
 
     for raw_line in raw.lines() {
         let mut cursor = raw_line.trim();
@@ -266,7 +276,9 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
                 timestamps.push(ms);
                 cursor = cursor[close + 1..].trim_start();
             } else {
-                // Metadata tag like [ar:...], [ti:...], [offset:...]
+                if let Some(off) = parse_offset_tag(tag) {
+                    lrc_offset_ms = off.clamp(-30_000, 30_000);
+                }
                 timestamps.clear();
                 break;
             }
@@ -286,6 +298,19 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
         }
     }
 
+    if lrc_offset_ms != 0 {
+        // Standard LRC [offset:+X] shifts lyrics earlier by X ms (effective time = time - offset).
+        let shift = -lrc_offset_ms;
+        for line in &mut lines {
+            line.time_ms = line.time_ms.saturating_add_signed(shift);
+            if let Some(ref mut words) = line.words {
+                for w in words {
+                    w.time_ms = w.time_ms.saturating_add_signed(shift);
+                }
+            }
+        }
+    }
+
     lines.sort_by_key(|l| l.time_ms);
 
     // Strip leading/trailing blank instrumental lines while keeping internal blanks as pause cues.
@@ -300,22 +325,38 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
 }
 
 fn normalized_tokens(text: &str) -> HashSet<String> {
-    text.to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
         .map(str::to_string)
         .collect()
 }
 
-fn token_overlap(a: &str, b: &str) -> f64 {
+fn normalized_compact(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn text_match_score(a: &str, b: &str) -> (f64, bool) {
     let ta = normalized_tokens(a);
     let tb = normalized_tokens(b);
     if ta.is_empty() || tb.is_empty() {
-        return 0.0;
+        return (0.0, false);
     }
     let inter = ta.intersection(&tb).count() as f64;
-    let union = ta.union(&tb).count() as f64;
-    inter / union
+    if inter > 0.0 {
+        let union = ta.union(&tb).count() as f64;
+        let containment = inter / (ta.len().min(tb.len()) as f64);
+        return ((inter / union).max(containment * 0.85), true);
+    }
+    let ca = normalized_compact(a);
+    let cb = normalized_compact(b);
+    if ca.len() >= 3 && cb.len() >= 3 && (ca.contains(&cb) || cb.contains(&ca)) {
+        return (0.75, true);
+    }
+    (0.0, false)
 }
 
 pub fn score_candidate(
@@ -342,6 +383,24 @@ pub fn score_candidate(
         return None;
     }
 
+    let rec_title = item.track_name.as_deref().unwrap_or("");
+    let rec_artist = item.artist_name.as_deref().unwrap_or("");
+
+    let (title_score, title_ok) = text_match_score(rec_title, &target.title);
+    if !title_ok {
+        return None;
+    }
+
+    let artist_score = if !target.artist.is_empty() {
+        let (a_score, artist_ok) = text_match_score(rec_artist, &target.artist);
+        if !artist_ok {
+            return None;
+        }
+        a_score
+    } else {
+        0.0
+    };
+
     let mut score = if has_synced { 100.0 } else { 20.0 };
 
     if let (Some(item_dur), Some(target_dur)) = (item.duration, duration_sec) {
@@ -357,12 +416,8 @@ pub fn score_candidate(
         }
     }
 
-    let rec_title = item.track_name.as_deref().unwrap_or("");
-    let rec_artist = item.artist_name.as_deref().unwrap_or("");
-    score += token_overlap(rec_title, &target.title) * 50.0;
-    if !target.artist.is_empty() {
-        score += token_overlap(rec_artist, &target.artist) * 40.0;
-    }
+    score += title_score * 50.0;
+    score += artist_score * 45.0;
 
     Some(score)
 }
@@ -372,6 +427,7 @@ fn record_to_cached(track_key: &str, rec: &LrcLibRecord) -> Option<CachedLyrics>
         let lines = parse_lrc(synced);
         if !lines.is_empty() {
             return Some(CachedLyrics {
+                version: LYRICS_CACHE_VERSION,
                 track_key: track_key.to_string(),
                 status: LyricsStatus::Synced,
                 lines,
@@ -383,6 +439,7 @@ fn record_to_cached(track_key: &str, rec: &LrcLibRecord) -> Option<CachedLyrics>
         let trimmed = plain.trim();
         if !trimmed.is_empty() {
             return Some(CachedLyrics {
+                version: LYRICS_CACHE_VERSION,
                 track_key: track_key.to_string(),
                 status: LyricsStatus::Plain,
                 lines: Vec::new(),
@@ -553,6 +610,7 @@ pub async fn fetch_lyrics(
     }
 
     let not_found = CachedLyrics {
+        version: LYRICS_CACHE_VERSION,
         track_key: track.track_key.clone(),
         status: LyricsStatus::NotFound,
         lines: Vec::new(),
@@ -652,5 +710,57 @@ mod tests {
         let s_plain = score_candidate(&plain_exact, &target, Some(263.0)).unwrap();
         let s_synced = score_candidate(&synced_close, &target, Some(263.0)).unwrap();
         assert!(s_synced > s_plain);
+    }
+
+    #[test]
+    fn rejects_wrong_artist_or_unrelated_title_even_with_matching_duration() {
+        let target = QueryCandidate {
+            artist: "Laufey".into(),
+            title: "Winter Wonderland".into(),
+            album: String::new(),
+        };
+        let wrong_artist_parody = LrcLibRecord {
+            track_name: Some("Pickleball".into()),
+            artist_name: Some("Random VN Artist".into()),
+            duration: Some(132.0),
+            instrumental: Some(false),
+            plain_lyrics: None,
+            synced_lyrics: Some("[00:05.00] Anh hen em pickleball".into()),
+        };
+        assert!(score_candidate(&wrong_artist_parody, &target, Some(132.0)).is_none());
+
+        let wrong_artist_same_title = LrcLibRecord {
+            track_name: Some("Winter Wonderland".into()),
+            artist_name: Some("Unrelated Cover Band".into()),
+            duration: Some(132.0),
+            instrumental: Some(false),
+            plain_lyrics: None,
+            synced_lyrics: Some("[00:05.00] Sleigh bells ring".into()),
+        };
+        assert!(score_candidate(&wrong_artist_same_title, &target, Some(132.0)).is_none());
+
+        let right_artist = LrcLibRecord {
+            track_name: Some("Winter Wonderland".into()),
+            artist_name: Some("Laufey".into()),
+            duration: Some(132.0),
+            instrumental: Some(false),
+            plain_lyrics: None,
+            synced_lyrics: Some("[00:05.00] Sleigh bells ring".into()),
+        };
+        assert!(score_candidate(&right_artist, &target, Some(132.0)).is_some());
+    }
+
+    #[test]
+    fn applies_lrc_offset_header_to_lines_and_words() {
+        let lrc_earlier = "[offset:500]\n[00:10.00]<00:10.00>Hello <00:10.60>world\n";
+        let lines = parse_lrc(lrc_earlier);
+        assert_eq!(lines[0].time_ms, 9_500);
+        let words = lines[0].words.as_ref().unwrap();
+        assert_eq!(words[0].time_ms, 9_500);
+        assert_eq!(words[1].time_ms, 10_100);
+
+        let lrc_later = "[offset:-250]\n[00:05.00]Delayed\n";
+        let delayed = parse_lrc(lrc_later);
+        assert_eq!(delayed[0].time_ms, 5_250);
     }
 }

@@ -24,9 +24,8 @@ const cleanCurrent = document.getElementById("clean-current") as HTMLParagraphEl
 const cleanNext = document.getElementById("clean-next") as HTMLParagraphElement;
 const kineticView = document.getElementById("kinetic-view") as HTMLDivElement;
 const kineticHero = document.getElementById("kinetic-hero") as HTMLDivElement;
-const kineticHeroBack = document.getElementById("kinetic-hero-back") as HTMLSpanElement;
+const kineticHeroShadow = document.getElementById("kinetic-hero-shadow") as HTMLSpanElement;
 const kineticHeroBody = document.getElementById("kinetic-hero-body") as HTMLSpanElement;
-const kineticHeroOptics = document.getElementById("kinetic-hero-optics") as HTMLSpanElement;
 const kineticPhrase = document.getElementById("kinetic-phrase") as HTMLParagraphElement;
 const unlockPreview = document.getElementById("unlock-preview") as HTMLParagraphElement;
 const lockBtn = document.getElementById("btn-lock") as HTMLButtonElement;
@@ -97,9 +96,8 @@ function clearViews(): void {
   cleanCurrent.textContent = "";
   cleanNext.textContent = "";
   kineticHero.hidden = true;
-  kineticHeroBack.textContent = "";
+  kineticHeroShadow.textContent = "";
   kineticHeroBody.textContent = "";
-  kineticHeroOptics.textContent = "";
   kineticPhrase.textContent = "";
   wordEls = [];
   activePlan = null;
@@ -115,14 +113,12 @@ function mountBeat(beat: KineticBeat): void {
     kineticHero.style.animation = "none";
     void kineticHero.offsetWidth;
     kineticHero.style.animation = "";
-    kineticHeroBack.textContent = beat.heroWord;
+    kineticHeroShadow.textContent = beat.heroWord;
     kineticHeroBody.textContent = beat.heroWord;
-    kineticHeroOptics.textContent = beat.heroWord;
   } else {
     kineticHero.hidden = true;
-    kineticHeroBack.textContent = "";
+    kineticHeroShadow.textContent = "";
     kineticHeroBody.textContent = "";
-    kineticHeroOptics.textContent = "";
   }
 
   kineticPhrase.textContent = "";

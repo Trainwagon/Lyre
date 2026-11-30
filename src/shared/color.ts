@@ -114,8 +114,8 @@ export function clampAccentHsl(h: number, s: number, l: number): AccentPalette {
     softBg: `rgba(${r}, ${g}, ${b}, 0.18)`,
     rimBorder: `rgba(${r}, ${g}, ${b}, 0.55)`,
     glow: `rgba(${r}, ${g}, ${b}, 0.55)`,
-    // Clear physical glass body gradient: crystal-transparent interior with a soft diagonal specular sheen and whisper of album refraction tint.
-    heroGradient: `linear-gradient(132deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.05) 26%, rgba(255, 255, 255, 0.24) 47%, rgba(255, 255, 255, 0.04) 54%, rgba(${brightRgb[0]}, ${brightRgb[1]}, ${brightRgb[2]}, 0.06) 78%, rgba(255, 255, 255, 0.16) 100%)`,
+    // Flat architectural glass sheet (ALIVE style): ~60-75% see-through with clean luminous light-wash reflection, zero bubble bevel.
+    heroGradient: `linear-gradient(155deg, rgba(255, 255, 255, 0.56) 0%, rgba(${brightRgb[0]}, ${brightRgb[1]}, ${brightRgb[2]}, 0.34) 28%, rgba(255, 255, 255, 0.16) 54%, rgba(255, 255, 255, 0.48) 78%, rgba(255, 255, 255, 0.24) 100%)`,
   };
 }
 

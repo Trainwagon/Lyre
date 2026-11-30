@@ -24,8 +24,9 @@ const cleanCurrent = document.getElementById("clean-current") as HTMLParagraphEl
 const cleanNext = document.getElementById("clean-next") as HTMLParagraphElement;
 const kineticView = document.getElementById("kinetic-view") as HTMLDivElement;
 const kineticHero = document.getElementById("kinetic-hero") as HTMLDivElement;
-const kineticHeroShadow = document.getElementById("kinetic-hero-shadow") as HTMLSpanElement;
-const kineticHeroFill = document.getElementById("kinetic-hero-fill") as HTMLSpanElement;
+const kineticHeroBack = document.getElementById("kinetic-hero-back") as HTMLSpanElement;
+const kineticHeroBody = document.getElementById("kinetic-hero-body") as HTMLSpanElement;
+const kineticHeroOptics = document.getElementById("kinetic-hero-optics") as HTMLSpanElement;
 const kineticPhrase = document.getElementById("kinetic-phrase") as HTMLParagraphElement;
 const unlockPreview = document.getElementById("unlock-preview") as HTMLParagraphElement;
 const lockBtn = document.getElementById("btn-lock") as HTMLButtonElement;
@@ -96,8 +97,9 @@ function clearViews(): void {
   cleanCurrent.textContent = "";
   cleanNext.textContent = "";
   kineticHero.hidden = true;
-  kineticHeroShadow.textContent = "";
-  kineticHeroFill.textContent = "";
+  kineticHeroBack.textContent = "";
+  kineticHeroBody.textContent = "";
+  kineticHeroOptics.textContent = "";
   kineticPhrase.textContent = "";
   wordEls = [];
   activePlan = null;
@@ -113,12 +115,14 @@ function mountBeat(beat: KineticBeat): void {
     kineticHero.style.animation = "none";
     void kineticHero.offsetWidth;
     kineticHero.style.animation = "";
-    kineticHeroShadow.textContent = beat.heroWord;
-    kineticHeroFill.textContent = beat.heroWord;
+    kineticHeroBack.textContent = beat.heroWord;
+    kineticHeroBody.textContent = beat.heroWord;
+    kineticHeroOptics.textContent = beat.heroWord;
   } else {
     kineticHero.hidden = true;
-    kineticHeroShadow.textContent = "";
-    kineticHeroFill.textContent = "";
+    kineticHeroBack.textContent = "";
+    kineticHeroBody.textContent = "";
+    kineticHeroOptics.textContent = "";
   }
 
   kineticPhrase.textContent = "";
@@ -262,6 +266,32 @@ async function init(): Promise<void> {
   applyAccent(DEFAULT_ACCENT);
 
   if (!inTauri) {
+    const params = new URLSearchParams(window.location.search);
+    const previewWord = params.get("preview");
+    if (previewWord) {
+      const bg = params.get("bg") ?? "cinema";
+      document.body.style.background =
+        bg === "dark"
+          ? "repeating-linear-gradient(125deg, rgba(255,255,255,0.12) 0 2px, transparent 2px 34px), radial-gradient(circle at 52% 48%, rgba(255,255,255,0.18), rgba(8,10,14,0.96) 58%), #050608"
+          : "repeating-linear-gradient(125deg, rgba(255,255,255,0.16) 0 2px, transparent 2px 42px), linear-gradient(135deg, #1b2848 0%, #5c2d5e 38%, #c9643b 74%, #f4c675 100%)";
+      applySettingsUi({
+        ...currentSettings,
+        overlayStyle: "kinetic",
+        overlayLocked: true,
+        overlayFullscreenCanvas: true,
+      });
+      unlockPreview.hidden = true;
+      cleanView.hidden = true;
+      kineticView.hidden = false;
+      mountBeat({
+        startMs: 0,
+        endMs: 10_000,
+        zone: "center-hero",
+        heroWord: previewWord.toUpperCase(),
+        words: [],
+      });
+      return;
+    }
     applySettingsUi({ ...currentSettings, overlayLocked: false });
     return;
   }

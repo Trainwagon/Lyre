@@ -114,8 +114,8 @@ export function clampAccentHsl(h: number, s: number, l: number): AccentPalette {
     softBg: `rgba(${r}, ${g}, ${b}, 0.18)`,
     rimBorder: `rgba(${r}, ${g}, ${b}, 0.55)`,
     glow: `rgba(${r}, ${g}, ${b}, 0.55)`,
-    // Luminous translucent-glass vertical gradient for Hero Words (inspired by ALIVE look).
-    heroGradient: `linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(${brightRgb[0]}, ${brightRgb[1]}, ${brightRgb[2]}, 0.86) 36%, rgba(${r}, ${g}, ${b}, 0.78) 72%, rgba(255, 255, 255, 0.62) 100%)`,
+    // Clear physical glass body gradient: crystal-transparent interior with a soft diagonal specular sheen and whisper of album refraction tint.
+    heroGradient: `linear-gradient(132deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.05) 26%, rgba(255, 255, 255, 0.24) 47%, rgba(255, 255, 255, 0.04) 54%, rgba(${brightRgb[0]}, ${brightRgb[1]}, ${brightRgb[2]}, 0.06) 78%, rgba(255, 255, 255, 0.16) 100%)`,
   };
 }
 

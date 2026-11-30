@@ -5,11 +5,13 @@
   --accent-bright: #ffb085;
   --accent-glow: rgba(255, 120, 73, 0.55);
   --hero-gradient: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.94) 0%,
-    rgba(255, 176, 133, 0.86) 36%,
-    rgba(255, 120, 73, 0.78) 72%,
-    rgba(255, 255, 255, 0.62) 100%
+    132deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.05) 26%,
+    rgba(255, 255, 255, 0.24) 47%,
+    rgba(255, 255, 255, 0.04) 54%,
+    rgba(255, 176, 133, 0.06) 78%,
+    rgba(255, 255, 255, 0.16) 100%
   );
   --font-sans: "Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", sans-serif;
   --font-display: "Oswald", "Bahnschrift Condensed", "Impact", sans-serif;
@@ -23,6 +25,14 @@
 
 [hidden] {
   display: none !important;
+}
+
+.svg-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  overflow: hidden;
 }
 
 html,
@@ -244,7 +254,7 @@ body.is-full-canvas .kinetic-view[data-zone^="corner-"] {
   text-align: center;
 }
 
-/* ALIVE-inspired luminous translucent-glass Hero Word with separated shadow & glass fill layers */
+/* Realistic thick clear-glass Hero Word: hollow refracted back edge + transparent glossy body + SVG specular bevel optics */
 .kinetic-hero {
   --hero-chars: 5;
   position: absolute;
@@ -267,29 +277,39 @@ body.is-full-canvas .kinetic-hero {
   font-size: clamp(72px, min(24vw, calc(84vw / (var(--hero-chars) * 0.66))), 310px);
 }
 
-.kinetic-hero-shadow,
-.kinetic-hero-fill {
+.kinetic-hero-back,
+.kinetic-hero-body,
+.kinetic-hero-optics {
   grid-area: 1 / 1;
   display: inline-block;
   max-width: 94vw;
   white-space: nowrap;
 }
 
-.kinetic-hero-shadow {
+/* Back-face cut-glass wall (tight optical thickness rim, hollow interior so background stays crisp) */
+.kinetic-hero-back {
   z-index: 1;
-  color: rgba(8, 9, 12, 0.78);
-  -webkit-text-stroke: 2px rgba(8, 9, 12, 0.88);
-  transform: translate(7px, 7px);
+  color: transparent;
+  -webkit-text-stroke: 1.4px rgba(255, 255, 255, 0.16);
+  transform: translate(2px, 2.5px);
+  filter: blur(0.45px) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.65));
 }
 
-.kinetic-hero-fill {
+/* Crystal-clear transparent glass body with diagonal glossy reflection & crisp thin rim */
+.kinetic-hero-body {
   z-index: 2;
   background: var(--hero-gradient);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  -webkit-text-stroke: 1.5px rgba(255, 255, 255, 0.58);
-  filter: drop-shadow(0 0 24px var(--accent-glow));
+  -webkit-text-stroke: 1px rgba(255, 255, 255, 0.40);
+}
+
+/* Physical specular bevels, internal refraction catchlight, dark contour & outer-only depth shadow */
+.kinetic-hero-optics {
+  z-index: 3;
+  color: #ffffff;
+  filter: url(#lyre-glass-optics);
 }
 
 .kinetic-phrase {

@@ -3,6 +3,7 @@ name = "lyre"
 version = "0.1.0"
 description = "Lyre desktop synced lyrics"
 authors = ["Lyre"]
+license = "MIT"
 edition = "2021"
 
 [lib]

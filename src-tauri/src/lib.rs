@@ -170,6 +170,67 @@ fn capture_window_bounds(overlay: &tauri::WebviewWindow<Wry>) -> Option<OverlayB
     })
 }
 
+fn clamp_bounds_to_monitor(
+    bounds: OverlayBounds,
+    mon_pos: PhysicalPosition<i32>,
+    mon_size: PhysicalSize<u32>,
+) -> OverlayBounds {
+    let max_w = mon_size.width.max(320);
+    let max_h = mon_size.height.max(120);
+    let width = bounds.width.clamp(320, max_w);
+    let height = bounds.height.clamp(120, max_h);
+    let min_x = mon_pos.x;
+    let max_x = mon_pos.x + (mon_size.width as i32 - width as i32).max(0);
+    let min_y = mon_pos.y;
+    let max_y = mon_pos.y + (mon_size.height as i32 - height as i32).max(0);
+    OverlayBounds {
+        x: bounds.x.clamp(min_x, max_x),
+        y: bounds.y.clamp(min_y, max_y),
+        width,
+        height,
+    }
+}
+
+fn find_monitor_for_bounds(
+    overlay: &tauri::WebviewWindow<Wry>,
+    bounds: Option<OverlayBounds>,
+) -> Option<tauri::Monitor> {
+    if let (Some(b), Ok(monitors)) = (bounds, overlay.available_monitors()) {
+        let cx = b.x + (b.width as i32 / 2);
+        let cy = b.y + (b.height as i32 / 2);
+        if let Some(m) = monitors.iter().find(|m| {
+            let p = m.position();
+            let s = m.size();
+            cx >= p.x && cx < p.x + s.width as i32 && cy >= p.y && cy < p.y + s.height as i32
+        }) {
+            return Some(m.clone());
+        }
+    }
+    overlay
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| overlay.primary_monitor().ok().flatten())
+}
+
+fn apply_clamped_box_bounds(
+    overlay: &tauri::WebviewWindow<Wry>,
+    bounds: OverlayBounds,
+) -> OverlayBounds {
+    let clamped = if let Some(mon) = find_monitor_for_bounds(overlay, Some(bounds)) {
+        clamp_bounds_to_monitor(bounds, *mon.position(), *mon.size())
+    } else {
+        OverlayBounds {
+            width: bounds.width.max(320),
+            height: bounds.height.max(120),
+            ..bounds
+        }
+    };
+    let _ = overlay.set_size(PhysicalSize::new(clamped.width, clamped.height));
+    let _ = overlay.set_position(PhysicalPosition::new(clamped.x, clamped.y));
+    clamped
+}
+
 fn apply_overlay_geometry(
     overlay: &tauri::WebviewWindow<Wry>,
     settings: &mut AppSettings,
@@ -183,10 +244,7 @@ fn apply_overlay_geometry(
                 set_style_bounds(settings, prev_style, bounds);
             }
         }
-        if let Ok(Some(mon)) = overlay
-            .current_monitor()
-            .and_then(|m| if m.is_some() { Ok(m) } else { overlay.primary_monitor() })
-        {
+        if let Some(mon) = find_monitor_for_bounds(overlay, None) {
             let _ = overlay.set_position(*mon.position());
             let _ = overlay.set_size(*mon.size());
         }
@@ -197,12 +255,9 @@ fn apply_overlay_geometry(
             }
         }
         if let Some(bounds) = get_style_bounds(settings, settings.overlay_style) {
-            let _ = overlay.set_size(PhysicalSize::new(bounds.width.max(320), bounds.height.max(120)));
-            let _ = overlay.set_position(PhysicalPosition::new(bounds.x, bounds.y));
-        } else if let Ok(Some(mon)) = overlay
-            .current_monitor()
-            .and_then(|m| if m.is_some() { Ok(m) } else { overlay.primary_monitor() })
-        {
+            let clamped = apply_clamped_box_bounds(overlay, bounds);
+            set_style_bounds(settings, settings.overlay_style, clamped);
+        } else if let Some(mon) = find_monitor_for_bounds(overlay, None) {
             let m_pos = mon.position();
             let m_size = mon.size();
             let w = 960u32.min(m_size.width);
@@ -214,7 +269,8 @@ fn apply_overlay_geometry(
         }
     } else if settings.overlay_locked {
         if let Some(bounds) = capture_window_bounds(overlay) {
-            set_style_bounds(settings, settings.overlay_style, bounds);
+            let clamped = apply_clamped_box_bounds(overlay, bounds);
+            set_style_bounds(settings, settings.overlay_style, clamped);
         }
     }
 }
@@ -227,7 +283,9 @@ fn apply_overlay_window_state(
     auto_hidden_by_fullscreen: bool,
 ) {
     if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.set_ignore_cursor_events(settings.overlay_locked);
+        // Fullscreen canvas is never draggable; keep it click-through so it never becomes an invisible desktop hitbox.
+        let effective_locked = settings.overlay_locked || settings.overlay_fullscreen_canvas;
+        let _ = overlay.set_ignore_cursor_events(effective_locked);
         apply_overlay_geometry(&overlay, settings, prev_style, was_fullscreen_canvas);
 
         let should_show = settings.overlay_visible && !auto_hidden_by_fullscreen;
@@ -610,21 +668,18 @@ async fn toggle_card(app: AppHandle<Wry>) -> Result<(), String> {
     Ok(())
 }
 
-fn position_overlay_on_startup(app: &AppHandle<Wry>, settings: &AppSettings) {
+fn position_overlay_on_startup(app: &AppHandle<Wry>, settings: &mut AppSettings) {
     let Some(overlay) = app.get_webview_window("overlay") else {
         return;
     };
     if settings.overlay_fullscreen_canvas {
-        if let Ok(Some(mon)) = overlay
-            .current_monitor()
-            .and_then(|m| if m.is_some() { Ok(m) } else { overlay.primary_monitor() })
-        {
+        if let Some(mon) = find_monitor_for_bounds(&overlay, None) {
             let _ = overlay.set_position(*mon.position());
             let _ = overlay.set_size(*mon.size());
         }
     } else if let Some(bounds) = get_style_bounds(settings, settings.overlay_style) {
-        let _ = overlay.set_size(PhysicalSize::new(bounds.width.max(320), bounds.height.max(120)));
-        let _ = overlay.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+        let clamped = apply_clamped_box_bounds(&overlay, bounds);
+        set_style_bounds(settings, settings.overlay_style, clamped);
     } else if let Ok(Some(monitor)) = overlay.primary_monitor() {
         let m_pos = monitor.position();
         let m_size = monitor.size();
@@ -635,7 +690,8 @@ fn position_overlay_on_startup(app: &AppHandle<Wry>, settings: &AppSettings) {
         let y = m_pos.y + ((m_size.height as i32 * 72) / 100) - (win_size.height as i32 / 2);
         let _ = overlay.set_position(PhysicalPosition::new(x, y));
     }
-    let _ = overlay.set_ignore_cursor_events(settings.overlay_locked);
+    let effective_locked = settings.overlay_locked || settings.overlay_fullscreen_canvas;
+    let _ = overlay.set_ignore_cursor_events(effective_locked);
     if settings.overlay_visible {
         let _ = overlay.show();
     } else {
@@ -841,8 +897,54 @@ fn spawn_fullscreen_watcher(app: AppHandle<Wry>, shared: Arc<Mutex<RuntimeState>
     });
 }
 
+#[cfg(target_os = "windows")]
+struct SingleInstanceGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(target_os = "windows")]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn acquire_single_instance_lock() -> Option<SingleInstanceGuard> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+
+    unsafe {
+        let handle = CreateMutexW(None, false, w!("Local\\LyreSingleInstanceMutex")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            if let Ok(existing) = FindWindowW(None, w!("Lyre")) {
+                if !existing.0.is_null() {
+                    let _ = ShowWindow(existing, SW_SHOW);
+                    let _ = ShowWindow(existing, SW_RESTORE);
+                    let _ = SetForegroundWindow(existing);
+                }
+            }
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn acquire_single_instance_lock() -> Option<()> {
+    Some(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let Some(_instance_guard) = acquire_single_instance_lock() else {
+        return;
+    };
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
@@ -852,9 +954,9 @@ pub fn run() {
                 .or_else(|_| handle.path().app_data_dir())
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join("Lyre");
-            let settings = store::load_settings(&data_dir);
+            let mut settings = store::load_settings(&data_dir);
 
-            position_overlay_on_startup(&handle, &settings);
+            position_overlay_on_startup(&handle, &mut settings);
             apply_card_mode_window(&handle, settings.card_mode, settings.card_pinned);
 
             let item_card = MenuItemBuilder::with_id("toggle_card", "Show / Hide Player Card")
@@ -1131,6 +1233,28 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
+            } else if window.label() == "overlay" {
+                if let WindowEvent::Moved(_) | WindowEvent::Resized(_) = event {
+                    if let Some(overlay) = window.app_handle().get_webview_window("overlay") {
+                        if let Ok(monitors) = overlay.available_monitors() {
+                            if let Some(bounds) = capture_window_bounds(&overlay) {
+                                let bar_visible = monitors.iter().any(|m| {
+                                    let p = m.position();
+                                    let s = m.size();
+                                    let right = bounds.x + bounds.width as i32;
+                                    let bar_y = bounds.y + 24;
+                                    right >= p.x + 80
+                                        && bounds.x <= p.x + s.width as i32 - 80
+                                        && bounds.y >= p.y
+                                        && bar_y <= p.y + s.height as i32 - 20
+                                });
+                                if !bar_visible {
+                                    let _ = apply_clamped_box_bounds(&overlay, bounds);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -1159,4 +1283,36 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lyre");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamps_oversized_and_offscreen_overlay_bounds_into_monitor() {
+        let mon_pos = PhysicalPosition::new(-1920, 0);
+        let mon_size = PhysicalSize::new(1280, 800);
+        let broken = OverlayBounds {
+            x: -1893,
+            y: 232,
+            width: 1191,
+            height: 1164,
+        };
+        let clamped = clamp_bounds_to_monitor(broken, mon_pos, mon_size);
+        assert_eq!(clamped.width, 1191);
+        assert_eq!(clamped.height, 800);
+        assert_eq!(clamped.x, -1893);
+        assert_eq!(clamped.y, 0);
+
+        let escaped = OverlayBounds {
+            x: -2400,
+            y: -300,
+            width: 600,
+            height: 240,
+        };
+        let pulled = clamp_bounds_to_monitor(escaped, mon_pos, mon_size);
+        assert_eq!(pulled.x, -1920);
+        assert_eq!(pulled.y, 0);
+    }
 }

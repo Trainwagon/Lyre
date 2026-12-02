@@ -95,8 +95,9 @@ async function refreshAccent(): Promise<void> {
 
 function applySettingsUi(settings: AppSettings): void {
   const prevSource = currentSettings.accentSource ?? "album";
+  const effectiveLocked = settings.overlayLocked || settings.overlayFullscreenCanvas;
   currentSettings = settings;
-  document.body.classList.toggle("is-unlocked", !settings.overlayLocked);
+  document.body.classList.toggle("is-unlocked", !effectiveLocked);
   document.body.classList.toggle("is-full-canvas", settings.overlayFullscreenCanvas);
   if ((settings.accentSource ?? "album") !== prevSource) {
     void refreshAccent();
@@ -151,6 +152,10 @@ function mountBeat(beat: KineticBeat): void {
   });
 }
 
+function isUnlockPreviewVisible(): boolean {
+  return !(currentSettings.overlayLocked || currentSettings.overlayFullscreenCanvas);
+}
+
 function renderActiveLine(idx: number, nowMs: number): boolean {
   const lines = currentLyrics.lines;
   const line = idx >= 0 ? lines[idx] : null;
@@ -158,14 +163,14 @@ function renderActiveLine(idx: number, nowMs: number): boolean {
 
   if (!line || isInstrumentalCue(line.text)) {
     clearViews();
-    unlockPreview.hidden = currentSettings.overlayLocked;
+    unlockPreview.hidden = !isUnlockPreviewVisible();
     return false;
   }
 
   const displayEnd = computeLineDisplayEndMs(line, nextLine ? nextLine.timeMs : null);
   if (nowMs >= displayEnd) {
     clearViews();
-    unlockPreview.hidden = currentSettings.overlayLocked;
+    unlockPreview.hidden = !isUnlockPreviewVisible();
     return false;
   }
 
@@ -230,7 +235,7 @@ function renderFrame(perfNow: number): void {
   ) {
     activeLineIdx = -2;
     clearViews();
-    unlockPreview.hidden = currentSettings.overlayLocked;
+    unlockPreview.hidden = !isUnlockPreviewVisible();
     return;
   }
 
